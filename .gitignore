@@ -28,3 +28,10 @@ android/**/*.iml
 
 # Logs
 *.log
+
+# Rust
+protocol/target/
+node_modules/
+desktop/settings.json
+desktop/settings.json.tmp
+tests/e2e/package*.json
