@@ -24,7 +24,7 @@ const STATE_TEXT = {
   handshake: ["Collegato, verifica in corso…", "Le due parti si stanno riconoscendo."],
   need_code: ["Serve il codice di abbinamento", "Guarda il codice mostrato sul computer."],
   ready: ["Pronto", "Il computer può inviare richieste."],
-  auth_failed: ["Abbinamento rifiutato", "Chiedi un nuovo codice dal computer e ricollega."],
+  auth_failed: ["Abbinamento rifiutato", "Tocca Collega per riprovare."],
   disconnected: ["Scollegato", "Provo a ricollegarmi da solo finché la pagina resta aperta."],
   error: ["Errore", ""],
 };
@@ -44,9 +44,10 @@ function showState(state, detail = {}) {
   $("state-text").textContent = title;
   let text = detail.text || hint;
   if (state === "ready" && detail.peer) {
-    text = `${detail.peer.deviceName || "Computer"} · protocollo ${detail.protocol} · pacchetti da ${detail.maxPacket} byte`;
+    text = `${detail.peer.deviceName || "Computer"} · ${detail.encrypted ? "messaggi cifrati" : "messaggi non cifrati"}`;
   }
-  if (state === "auth_failed" && detail.reason === "locked") text = "Troppi codici sbagliati. Genera un nuovo codice sul computer.";
+  if (state === "auth_failed" && detail.reason === "locked") text = "Troppi codici sbagliati. Aspetta mezzo minuto, poi ricollega.";
+  if (state === "auth_failed" && detail.reason === "peer_too_old") text = "Sul computer c'è una versione vecchia di AirBridge: aggiornala e ricollega.";
   $("state-detail").textContent = text;
   $("pairing").hidden = state !== "need_code";
   if (state === "need_code") {

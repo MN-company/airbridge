@@ -16,6 +16,7 @@ on:
       - "android/**"
       - ".github/workflows/build-desktop.yml"
       - "scripts/build_desktop_bundle.sh"
+      - "docs/install.*"
   release:
     types: [published]
 
@@ -31,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-latest, macos-15-intel, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -49,13 +50,30 @@ jobs:
           PYTHON: python
         run: bash scripts/build_desktop_bundle.sh
 
-      - name: Start the built app for a few seconds
+      # The same command people run, with the package just built.
+      - name: Install it with the install script
+        if: runner.os != 'Windows'
+        run: |
+          export AIRBRIDGE_NO_OPEN=1 AIRBRIDGE_PACKAGE="$(ls "$PWD"/dist/AirBridge-*.dmg "$PWD"/dist/AirBridge-*.tar.gz 2>/dev/null | head -1)"
+          bash docs/install.sh
+          bash docs/install.sh  # again: this is how it is updated
+
+      - name: Install it with the install script (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:AIRBRIDGE_NO_OPEN = '1'
+          $env:AIRBRIDGE_PACKAGE = "$PWD\dist\AirBridge-windows.zip"
+          Get-Content -Raw docs/install.ps1 | Invoke-Expression
+          Get-Content -Raw docs/install.ps1 | Invoke-Expression
+
+      - name: Start the installed app for a few seconds
         shell: bash
         run: |
           case "${{ runner.os }}" in
-            macOS) RUN=("dist/$APP_NAME.app/Contents/MacOS/$APP_NAME") ;;
-            Windows) RUN=("dist/$APP_NAME/$APP_NAME.exe") ;;
-            Linux) sudo apt-get update -q && sudo apt-get install -y -q xvfb; RUN=(xvfb-run -a "dist/$APP_NAME/$APP_NAME") ;;
+            macOS) RUN=("/Applications/$APP_NAME.app/Contents/MacOS/$APP_NAME") ;;
+            Windows) RUN=("$(cygpath "$LOCALAPPDATA")/Programs/$APP_NAME/$APP_NAME.exe") ;;
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q xvfb; RUN=(xvfb-run -a "$HOME/.local/bin/airbridge") ;;
           esac
           export AIRBRIDGE_SELF_TEST="$PWD/self-test.json"
           "${RUN[@]}" & PID=$!
@@ -67,9 +85,9 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ runner.os }}
+          name: desktop-${{ matrix.os }}
           path: |
-            dist/AirBridge-macos.dmg
+            dist/AirBridge-macos-*.dmg
             dist/AirBridge-windows.zip
             dist/AirBridge-linux.tar.gz
 
@@ -88,7 +106,7 @@ jobs:
           fi
 
           case "${{ runner.os }}" in
-            macOS) ASSET="dist/${APP_NAME}-macos.dmg" ;;
+            macOS) ASSET="$(ls dist/${APP_NAME}-macos-*.dmg)" ;;
             Windows) ASSET="dist/${APP_NAME}-windows.zip" ;;
             Linux) ASSET="dist/${APP_NAME}-linux.tar.gz" ;;
           esac

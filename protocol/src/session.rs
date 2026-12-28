@@ -1,8 +1,8 @@
 //! Sans-IO session: feed it packets and clock ticks, pull packets and events.
 //! The host owns Bluetooth, time, randomness and storage.
 
-use crate::auth;
 use crate::frame::{self, Packet};
+use crate::secure::{self, Channel, Keys, Offer, Proof, Rng};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -14,7 +14,10 @@ const NACK_MIN_INTERVAL_MS: u64 = 200;
 const MAX_NACKS: u8 = 8;
 const RESEND_AFTER_MS: u64 = 2_500;
 const MAX_RESENDS: u8 = 3;
-const HOLD_MS: u64 = 4_000;
+/// Longer than all the resends of the sender, or a message lost twice would
+/// be given up while it is still on its way.
+const HOLD_MS: u64 = 12_000;
+const MAX_GAP_NACKS: u64 = 8;
 const V1_ASSEMBLY_TIMEOUT_MS: u64 = 300_000;
 const V2_ASSEMBLY_TIMEOUT_MS: u64 = 60_000;
 const MAX_UNACKED: usize = 64;
@@ -22,16 +25,31 @@ const DONE_MEMORY: usize = 128;
 const V1_GZIP_THRESHOLD: usize = 900;
 const V2_GZIP_THRESHOLD: usize = 600;
 const MAX_CODE_FAILURES: u8 = 3;
+/// After three wrong codes nobody can try again for a while.
+const LOCK_MS: u64 = 30_000;
+/// 16 bytes of nonce, the rest feeds the key generation.
+const NONCE: usize = 16;
+const MIN_ENTROPY: usize = NONCE + 32;
+/// Announced in `hello`: this side speaks the encrypted link.
+const SECURE_VERSION: u64 = 1;
+const STEP_OFFER: u8 = 1;
+const STEP_ANSWER: u8 = 2;
+const STEP_CONFIRM: u8 = 3;
+const MAX_TID: u64 = 0xFFFF;
 /// A v2-framed `hello` always travels as message 0: it opens a new link, so
 /// it must get through even when the peer still holds state from the last one.
 const HELLO_TID: u16 = 0;
 
-fn next_tid(tid: u16) -> u16 {
-    if tid == 0xFFFF {
-        1
-    } else {
-        tid + 1
-    }
+/// Message ids are the low part of a sequence number that never repeats:
+/// 1..65535, then 1 again. The full number is the encryption nonce.
+fn tid_of(seq: u64) -> u16 {
+    ((seq - 1) % MAX_TID + 1) as u16
+}
+
+/// How far `tid` is ahead of `expected`, or `None` if it is an old one.
+fn tid_ahead(expected: u64, tid: u16) -> Option<u64> {
+    let ahead = (tid as u64 + MAX_TID - tid_of(expected) as u64) % MAX_TID;
+    (ahead < MAX_TID / 2).then_some(ahead)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,9 +140,10 @@ enum State {
     Idle,
     AwaitHelloAck { hello_id: String, started: u64 },
     AwaitCode,
-    AwaitAuthOk { key: Vec<u8>, by_code: bool },
+    AwaitAnswer,
     AwaitHello { started: u64 },
-    AwaitAuth,
+    AwaitOffer,
+    AwaitConfirm { by_code: bool },
     Ready,
     Failed,
 }
@@ -203,19 +222,30 @@ pub struct Session {
     tx_packet: usize,
     pairing_code: Option<String>,
     code_failures: u8,
+    locked_until: u64,
+
+    rng: Rng,
+    my_hello: Vec<u8>,
+    hello_hash: Vec<u8>,
+    offer: Option<Offer>,
+    keys: Option<Keys>,
+    channel: Option<Channel>,
+    /// Whether what we send is sealed: from our last clear step onwards.
+    sealing: bool,
 
     ctrl_q: VecDeque<Vec<u8>>,
     data_q: VecDeque<TxItem>,
     unacked: Vec<Outgoing>,
     next_v1_tid: u16,
-    next_v2_tid: u16,
+    next_seq: u64,
 
     v1_assemblies: HashMap<u16, Assembly>,
     v2_assemblies: HashMap<u16, Assembly>,
     crc_failures: HashMap<u16, u8>,
     done: VecDeque<u16>,
-    expected: u16,
-    held: BTreeMap<u16, (u64, u8, Vec<u8>)>,
+    expected: u64,
+    held: BTreeMap<u64, (u64, u8, Vec<u8>)>,
+    last_gap_nack: u64,
     hello_assembly: Option<Assembly>,
     links: u32,
 
@@ -236,17 +266,26 @@ impl Session {
             tx_packet,
             pairing_code: None,
             code_failures: 0,
+            locked_until: 0,
+            rng: Rng::new(&[]),
+            my_hello: Vec::new(),
+            hello_hash: Vec::new(),
+            offer: None,
+            keys: None,
+            channel: None,
+            sealing: false,
             ctrl_q: VecDeque::new(),
             data_q: VecDeque::new(),
             unacked: Vec::new(),
             next_v1_tid: 1,
-            next_v2_tid: 1,
+            next_seq: 1,
             v1_assemblies: HashMap::new(),
             v2_assemblies: HashMap::new(),
             crc_failures: HashMap::new(),
             done: VecDeque::new(),
             expected: 1,
             held: BTreeMap::new(),
+            last_gap_nack: 0,
             hello_assembly: None,
             links: 0,
             last_ping: None,
@@ -269,12 +308,23 @@ impl Session {
 
     // ── Host commands ──────────────────────────────────────────────────────
 
-    /// The GATT link is usable. `nonce` must be 16 fresh random bytes.
-    pub fn link_up(&mut self, now: u64, nonce: &[u8]) {
-        self.nonce = nonce.to_vec();
+    /// Only the link with 0.2.x phones is in clear.
+    fn secure(&self) -> bool {
+        !self.cfg.allow_v1 || self.cfg.auth_required
+    }
+
+    /// The GATT link is usable. `entropy`: 64 fresh random bytes.
+    pub fn link_up(&mut self, now: u64, entropy: &[u8]) {
+        self.nonce = entropy[..entropy.len().min(NONCE)].to_vec();
+        if self.secure() && entropy.len() < MIN_ENTROPY {
+            self.fail("weak_randomness");
+            return;
+        }
+        self.rng = Rng::new(entropy);
+        let nonce = self.nonce.clone();
         match self.cfg.gatt_role {
             GattRole::Central => {
-                let hello_id = format!("hello-{}", auth::to_hex(&nonce[..nonce.len().min(6)]));
+                let hello_id = format!("hello-{}", secure::to_hex(&nonce[..nonce.len().min(6)]));
                 let mut hello = self.identity("hello");
                 hello.insert("messageId".into(), json!(hello_id));
                 let text = Value::Object(hello).to_string();
@@ -283,6 +333,7 @@ impl Session {
                 } else {
                     self.mode = Mode::V2;
                     self.queue_v2_tid(HELLO_TID, frame::CT_JSON, text.as_bytes(), self.cfg.handshake_packet);
+                    self.my_hello = text.into_bytes();
                 }
                 self.state = State::AwaitHelloAck { hello_id, started: now };
             }
@@ -292,8 +343,11 @@ impl Session {
 
     pub fn set_pairing_code(&mut self, code: &str) {
         let code = code.trim();
-        self.pairing_code = if code.is_empty() { None } else { Some(code.to_string()) };
-        self.code_failures = 0;
+        let code = (!code.is_empty()).then(|| code.to_string());
+        if code != self.pairing_code {
+            self.code_failures = 0;
+        }
+        self.pairing_code = code;
     }
 
     pub fn set_key(&mut self, peer_id: &str, key_hex: &str) {
@@ -309,8 +363,7 @@ impl Session {
         if self.state != State::AwaitCode {
             return Err("no pairing code is expected right now".into());
         }
-        let key = auth::key_from_code(code, &self.nonce, &self.peer_nonce).to_vec();
-        self.send_auth(key, true);
+        self.send_offer(Proof::Code(code.trim().to_string()));
         Ok(())
     }
 
@@ -448,12 +501,27 @@ impl Session {
             self.info(json!({"event": "send_failed", "tid": tid}));
         }
 
+        // Later messages are here and an earlier one is not, not even in part:
+        // ask for it instead of waiting for the sender to notice.
+        if let (Some(oldest), Some(newest)) = (self.held.values().map(|(t, _, _)| *t).min(), self.held.keys().next_back().copied()) {
+            if now.saturating_sub(oldest.max(self.last_gap_nack)) >= NACK_IDLE_MS {
+                self.last_gap_nack = now;
+                for seq in self.expected..newest.min(self.expected + MAX_GAP_NACKS) {
+                    let tid = tid_of(seq);
+                    if !self.held.contains_key(&seq) && !self.v2_assemblies.contains_key(&tid) {
+                        self.ctrl_q.push_back(frame::encode_v2(frame::T_NACK, tid, 0, 0, &[]));
+                    }
+                }
+            }
+        }
+
         // Ordered delivery: stop waiting for a message that is not coming.
-        if let Some(oldest) = self.held.values().map(|(t, _, _)| *t).min() {
+        // Not during the handshake, where every step is needed.
+        if let Some(oldest) = self.held.values().map(|(t, _, _)| *t).min().filter(|_| self.state == State::Ready) {
             if now.saturating_sub(oldest) >= HOLD_MS {
                 let expected = self.expected;
-                if let Some(next) = self.held.keys().copied().min_by_key(|t| t.wrapping_sub(expected)) {
-                    self.info(json!({"event": "message_lost", "from": expected, "to": next.wrapping_sub(1), "reason": "skipped"}));
+                if let Some(next) = self.held.keys().next().copied() {
+                    self.info(json!({"event": "message_lost", "from": expected, "to": next - 1, "reason": "skipped"}));
                     self.expected = next;
                     self.drain_held();
                 }
@@ -566,7 +634,7 @@ impl Session {
             return;
         };
         let msg: Value = if ct == frame::CT_JSON { serde_json::from_slice(content).unwrap_or(Value::Null) } else { Value::Null };
-        let nonce = msg.get("nonce").and_then(Value::as_str).and_then(auth::from_hex).unwrap_or_default();
+        let nonce = msg.get("nonce").and_then(Value::as_str).and_then(secure::from_hex).unwrap_or_default();
         if msg.get("type").and_then(Value::as_str) != Some("hello") || nonce.len() < 8 {
             return;
         }
@@ -576,20 +644,20 @@ impl Session {
             return;
         }
         if !matches!(self.state, State::AwaitHello { .. }) || self.links > 0 {
-            self.reset_link(now, &nonce);
+            self.reset_link(now);
         }
         self.links += 1;
         self.ctrl_q.push_back(ack);
-        self.on_hello(&msg, frame::V2);
+        self.on_hello(&msg, content, frame::V2);
     }
 
-    fn reset_link(&mut self, now: u64, peer_nonce: &[u8]) {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(b"airbridge2-relink");
-        h.update(&self.nonce);
-        h.update(peer_nonce);
-        self.nonce = h.finalize()[..16].to_vec();
+    fn reset_link(&mut self, now: u64) {
+        self.nonce = self.rng.draw()[..NONCE].to_vec();
+        self.hello_hash.clear();
+        self.offer = None;
+        self.keys = None;
+        self.channel = None;
+        self.sealing = false;
         self.mode = Mode::Undecided;
         self.state = State::AwaitHello { started: now };
         self.peer = Value::Null;
@@ -598,7 +666,7 @@ impl Session {
         self.ctrl_q.clear();
         self.data_q.clear();
         self.unacked.clear();
-        self.next_v2_tid = 1;
+        self.next_seq = 1;
         self.v1_assemblies.clear();
         self.v2_assemblies.clear();
         self.crc_failures.clear();
@@ -639,14 +707,19 @@ impl Session {
         }
         let body = asm.join();
         self.v2_assemblies.remove(&p.tid);
-        match frame::unwrap_body(&body) {
-            Ok((ct, content)) => {
+        let Some(ahead) = tid_ahead(self.expected, p.tid) else {
+            self.ctrl_q.push_back(ack); // an old message again: already dealt with
+            return;
+        };
+        let seq = self.expected + ahead;
+        match self.unwrap(seq, &body) {
+            Some((ct, content)) => {
                 self.ctrl_q.push_back(ack);
                 self.mark_done(p.tid);
                 self.crc_failures.remove(&p.tid);
-                self.deliver_in_order(now, p.tid, ct, content.to_vec());
+                self.deliver_in_order(now, seq, ct, content);
             }
-            Err(_) => {
+            None => {
                 let fails = self.crc_failures.entry(p.tid).or_insert(0);
                 *fails += 1;
                 if *fails <= 1 {
@@ -655,7 +728,7 @@ impl Session {
                     self.crc_failures.remove(&p.tid);
                     self.ctrl_q.push_back(ack);
                     self.mark_done(p.tid);
-                    self.info(json!({"event": "message_lost", "tid": p.tid, "reason": "crc"}));
+                    self.info(json!({"event": "message_lost", "tid": p.tid, "reason": "damaged"}));
                 }
             }
         }
@@ -668,25 +741,39 @@ impl Session {
         }
     }
 
-    fn deliver_in_order(&mut self, now: u64, tid: u16, ct: u8, content: Vec<u8>) {
-        let distance = tid.wrapping_sub(self.expected);
-        if distance == 0 {
-            self.expected = next_tid(self.expected);
+    /// Content of a complete message, if it is intact and allowed.
+    fn unwrap(&self, seq: u64, body: &[u8]) -> Option<(u8, Vec<u8>)> {
+        let (ct, content) = frame::unwrap_body(body).ok()?;
+        match (&self.channel, ct) {
+            (Some(channel), frame::CT_SEALED) => channel.open(seq, content),
+            // Once the peer is verified nothing in clear is accepted.
+            (Some(_), _) if self.state == State::Ready => None,
+            _ => Some((ct, content.to_vec())),
+        }
+    }
+
+    fn deliver_in_order(&mut self, now: u64, seq: u64, ct: u8, content: Vec<u8>) {
+        if seq == self.expected {
+            self.expected += 1;
             self.deliver_v2(now, ct, content);
             self.drain_held();
-        } else if distance < 0x8000 {
-            self.held.insert(tid, (now, ct, content));
+        } else {
+            self.held.insert(seq, (now, ct, content));
         }
     }
 
     fn drain_held(&mut self) {
         while let Some((at, ct, content)) = self.held.remove(&self.expected) {
-            self.expected = next_tid(self.expected);
+            self.expected += 1;
             self.deliver_v2(at, ct, content);
         }
     }
 
     fn deliver_v2(&mut self, now: u64, ct: u8, content: Vec<u8>) {
+        if ct == frame::CT_HANDSHAKE {
+            self.on_handshake(now, &content);
+            return;
+        }
         let decoded = match ct {
             frame::CT_JSON => Ok((content, None)),
             frame::CT_JSON_GZIP => frame::gunzip(&content).map(|j| (j, None)),
@@ -706,7 +793,7 @@ impl Session {
         let mtype = parsed.as_ref().and_then(|v| v.get("type")).and_then(Value::as_str).unwrap_or("").to_string();
 
         if self.state == State::Ready {
-            if matches!(mtype.as_str(), "hello" | "hello_ack" | "auth" | "auth_ok" | "auth_fail") {
+            if matches!(mtype.as_str(), "hello" | "hello_ack" | "auth_fail") {
                 return;
             }
             if self.mode == Mode::V1 && mtype == "pong" {
@@ -721,7 +808,7 @@ impl Session {
         match self.state.clone() {
             State::AwaitHelloAck { hello_id, .. } => {
                 if mtype == "hello_ack" {
-                    self.on_hello_ack(&msg);
+                    self.on_hello_ack(&msg, &json_bytes);
                 } else if self.cfg.allow_v1
                     && mtype == "error"
                     && msg.get("messageId").and_then(Value::as_str) == Some(hello_id.as_str())
@@ -729,36 +816,17 @@ impl Session {
                     self.become_ready_v1("peer does not know hello");
                 }
             }
-            State::AwaitAuthOk { key, by_code } => match mtype.as_str() {
-                "auth_ok" => {
-                    let theirs = msg.get("proof").and_then(Value::as_str).and_then(auth::from_hex).unwrap_or_default();
-                    let ours = auth::proof(&key, auth::LABEL_PERIPHERAL, &self.nonce, &self.peer_nonce);
-                    if auth::ct_eq(&theirs, &ours) {
-                        self.finish_auth(&key, by_code);
-                    } else {
-                        self.fail("peer_proof_invalid");
-                    }
+            State::AwaitAnswer | State::AwaitCode if mtype == "auth_fail" => {
+                let reason = msg.get("reason").and_then(Value::as_str).unwrap_or("rejected").to_string();
+                if msg.get("retry").and_then(Value::as_bool).unwrap_or(false) {
+                    self.ask_code(&reason);
+                } else {
+                    self.fail(&reason);
                 }
-                "auth_fail" => {
-                    let reason = msg.get("reason").and_then(Value::as_str).unwrap_or("rejected").to_string();
-                    let retry = msg.get("retry").and_then(Value::as_bool).unwrap_or(false);
-                    if !by_code {
-                        let peer_id = self.peer_id();
-                        self.cfg.keys.remove(&peer_id);
-                        self.info(json!({"event": "forget_key", "peerId": peer_id}));
-                    }
-                    if retry {
-                        self.state = State::AwaitCode;
-                        self.info(json!({"event": "need_code", "reason": reason, "peer": self.peer}));
-                    } else {
-                        self.fail(&reason);
-                    }
-                }
-                _ => {}
-            },
+            }
             State::AwaitHello { .. } => {
                 if mtype == "hello" {
-                    self.on_hello(&msg, framing);
+                    self.on_hello(&msg, &json_bytes, framing);
                 } else if self.cfg.allow_v1 && framing == frame::V1 && !self.cfg.auth_required {
                     self.become_ready_v1("peer sent no hello");
                     self.events.push_back(Event::Message { json: json_bytes, image });
@@ -766,52 +834,84 @@ impl Session {
                     self.info(json!({"event": "protocol_error", "error": "expected hello", "got": mtype}));
                 }
             }
-            State::AwaitAuth => {
-                if mtype == "auth" {
-                    self.on_auth(&msg);
+            State::AwaitConfirm { by_code } if mtype == "auth_fail" => {
+                self.channel = None;
+                self.keys = None;
+                if !by_code {
+                    self.state = State::AwaitOffer;
+                    self.info(json!({"event": "pairing_started", "reason": "bad_key", "peer": self.peer}));
+                } else if self.code_failures >= MAX_CODE_FAILURES {
+                    self.reject_auth("locked", false);
+                    self.lock(now);
+                } else {
+                    self.state = State::AwaitOffer;
+                    self.info(json!({"event": "pairing_attempt_failed", "attemptsLeft": MAX_CODE_FAILURES - self.code_failures}));
                 }
             }
             _ => {}
         }
     }
 
-    fn on_hello_ack(&mut self, msg: &Value) {
+    /// Both hellos, byte for byte: everything after is tied to them.
+    fn hash_hellos(&mut self, central: &[u8], peripheral: &[u8]) {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for part in [central, peripheral] {
+            h.update((part.len() as u64).to_be_bytes());
+            h.update(part);
+        }
+        self.hello_hash = h.finalize().to_vec();
+    }
+
+    fn on_hello_ack(&mut self, msg: &Value, raw: &[u8]) {
         self.adopt_peer(msg);
         self.mode = Mode::V2;
-        if msg.get("auth").and_then(Value::as_str) != Some("required") {
-            self.become_ready();
+        if !self.secure() {
+            if msg.get("auth").and_then(Value::as_str) == Some("required") {
+                self.fail("pairing_not_supported");
+            } else {
+                self.become_ready();
+            }
             return;
         }
+        if msg.get("secure").and_then(Value::as_u64) != Some(SECURE_VERSION) {
+            self.fail("peer_too_old");
+            return;
+        }
+        let mine = std::mem::take(&mut self.my_hello);
+        self.hash_hellos(&mine, raw);
         let known = msg.get("known").and_then(Value::as_bool).unwrap_or(false);
-        let stored = self.cfg.keys.get(&self.peer_id()).and_then(|h| auth::from_hex(h));
-        match (known, stored) {
-            (true, Some(key)) => self.send_auth(key, false),
-            _ => {
-                self.state = State::AwaitCode;
-                self.info(json!({"event": "need_code", "reason": "first_pairing", "peer": self.peer}));
-            }
+        match self.stored_key() {
+            Some(key) if known => self.send_offer(Proof::Key(key)),
+            _ => self.ask_code("first_pairing"),
         }
     }
 
-    fn send_auth(&mut self, key: Vec<u8>, by_code: bool) {
-        let proof = auth::proof(&key, auth::LABEL_CENTRAL, &self.nonce, &self.peer_nonce);
-        let msg = json!({
-            "type": "auth",
-            "method": if by_code { "code" } else { "key" },
-            "proof": auth::to_hex(&proof),
-        });
-        self.queue_v2(frame::CT_JSON, msg.to_string().as_bytes(), self.cfg.handshake_packet);
-        self.state = State::AwaitAuthOk { key, by_code };
+    fn stored_key(&self) -> Option<Vec<u8>> {
+        self.cfg.keys.get(&self.peer_id()).and_then(|k| secure::parse_key(k))
     }
 
-    fn on_hello(&mut self, msg: &Value, framing: u8) {
+    fn ask_code(&mut self, reason: &str) {
+        self.offer = None;
+        self.state = State::AwaitCode;
+        self.info(json!({"event": "need_code", "reason": reason, "peer": self.peer}));
+    }
+
+    fn send_offer(&mut self, proof: Proof) {
+        let offer = secure::offer(&mut self.rng, proof, &self.hello_hash);
+        self.queue_step(STEP_OFFER, &offer.message);
+        self.offer = Some(offer);
+        self.state = State::AwaitAnswer;
+    }
+
+    fn on_hello(&mut self, msg: &Value, raw: &[u8], framing: u8) {
         self.adopt_peer(msg);
-        let known = self.cfg.keys.contains_key(&self.peer_id());
+        let known = self.stored_key().is_some();
         let mut ack = self.identity("hello_ack");
         if let Some(id) = msg.get("messageId") {
             ack.insert("messageId".into(), id.clone());
         }
-        ack.insert("auth".into(), json!(if self.cfg.auth_required { "required" } else { "none" }));
+        ack.insert("auth".into(), json!(if self.secure() { "required" } else { "none" }));
         ack.insert("known".into(), json!(known));
         let text = Value::Object(ack).to_string();
         if framing == frame::V1 {
@@ -820,51 +920,98 @@ impl Session {
             self.queue_v2(frame::CT_JSON, text.as_bytes(), self.cfg.handshake_packet);
         }
         self.mode = Mode::V2;
-        if self.cfg.auth_required {
-            self.state = State::AwaitAuth;
-            if !known {
-                self.info(json!({"event": "pairing_started", "reason": "unknown_device", "peer": self.peer}));
-            }
-        } else {
+        if !self.secure() {
             self.become_ready();
+            return;
+        }
+        if msg.get("secure").and_then(Value::as_u64) != Some(SECURE_VERSION) {
+            self.fail("peer_too_old");
+            return;
+        }
+        self.hash_hellos(raw, text.as_bytes());
+        self.state = State::AwaitOffer;
+        if !known {
+            self.info(json!({"event": "pairing_started", "reason": "unknown_device", "peer": self.peer}));
         }
     }
 
-    fn on_auth(&mut self, msg: &Value) {
-        let by_code = msg.get("method").and_then(Value::as_str) == Some("code");
-        let theirs = msg.get("proof").and_then(Value::as_str).and_then(auth::from_hex).unwrap_or_default();
-        // Central nonce is the peer's, peripheral nonce is ours.
-        let key: Option<Vec<u8>> = if by_code {
-            self.pairing_code.as_ref().map(|c| auth::key_from_code(c, &self.peer_nonce, &self.nonce).to_vec())
-        } else {
-            self.cfg.keys.get(&self.peer_id()).and_then(|h| auth::from_hex(h))
-        };
-        let Some(key) = key else {
+    fn on_handshake(&mut self, now: u64, content: &[u8]) {
+        let Some((step, data)) = content.split_first() else { return };
+        match (*step, self.state.clone()) {
+            (STEP_OFFER, State::AwaitOffer) => self.on_offer(now, data),
+            (STEP_ANSWER, State::AwaitAnswer) => self.on_answer(data),
+            (STEP_CONFIRM, State::AwaitConfirm { by_code }) => {
+                let Some(keys) = self.keys.take() else { return };
+                if secure::ct_eq(data, &keys.central_tag) {
+                    self.sealing = true;
+                    self.finish_auth(&keys, by_code);
+                } else {
+                    self.channel = None;
+                    self.fail("peer_proof_invalid");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_offer(&mut self, now: u64, data: &[u8]) {
+        let by_code = data.first() == Some(&1);
+        if by_code && now < self.locked_until {
+            self.reject_auth("locked", false);
+            self.fail("locked");
+            return;
+        }
+        let proof = if by_code { self.pairing_code.clone().map(Proof::Code) } else { self.stored_key().map(Proof::Key) };
+        let Some(proof) = proof else {
             let reason = if by_code { "no_code" } else { "unknown_device" };
             self.reject_auth(reason, true);
             self.info(json!({"event": "pairing_started", "reason": reason, "peer": self.peer}));
             return;
         };
-        let expected = auth::proof(&key, auth::LABEL_CENTRAL, &self.peer_nonce, &self.nonce);
-        if auth::ct_eq(&theirs, &expected) {
-            let proof = auth::proof(&key, auth::LABEL_PERIPHERAL, &self.peer_nonce, &self.nonce);
-            let ok = json!({"type": "auth_ok", "proof": auth::to_hex(&proof)});
-            self.queue_v2(frame::CT_JSON, ok.to_string().as_bytes(), self.cfg.handshake_packet);
-            self.finish_auth(&key, by_code);
-        } else if by_code {
-            self.code_failures += 1;
+        if by_code {
+            // Counted before answering: whoever asks can check one code
+            // against the answer without ever coming back.
             if self.code_failures >= MAX_CODE_FAILURES {
-                self.pairing_code = None;
                 self.reject_auth("locked", false);
-                self.fail("locked");
-            } else {
-                self.reject_auth("bad_code", true);
-                self.info(json!({"event": "pairing_attempt_failed", "attemptsLeft": MAX_CODE_FAILURES - self.code_failures}));
+                self.lock(now);
+                return;
             }
-        } else {
-            self.reject_auth("bad_key", true);
-            self.info(json!({"event": "pairing_started", "reason": "bad_key", "peer": self.peer}));
+            self.code_failures += 1;
         }
+        let Some((message, keys)) = secure::answer(&mut self.rng, &proof, &self.hello_hash, data) else {
+            self.reject_auth("bad_offer", false);
+            self.fail("bad_offer");
+            return;
+        };
+        self.queue_step(STEP_ANSWER, &message);
+        self.channel = Some(Channel::new(&keys.peripheral_to_central, &keys.central_to_peripheral));
+        self.keys = Some(keys);
+        self.state = State::AwaitConfirm { by_code };
+    }
+
+    fn on_answer(&mut self, data: &[u8]) {
+        let Some(offer) = self.offer.take() else { return };
+        let by_code = offer.message[0] == 1;
+        match offer.finish(&self.hello_hash, data) {
+            Some(keys) => {
+                self.queue_step(STEP_CONFIRM, &keys.central_tag);
+                self.channel = Some(Channel::new(&keys.central_to_peripheral, &keys.peripheral_to_central));
+                self.sealing = true;
+                self.finish_auth(&keys, by_code);
+            }
+            None => {
+                let reason = if by_code { "bad_code" } else { "bad_key" };
+                self.reject_auth(reason, true);
+                self.ask_code(reason);
+            }
+        }
+    }
+
+    fn lock(&mut self, now: u64) {
+        self.pairing_code = None;
+        self.code_failures = 0;
+        self.locked_until = now + LOCK_MS;
+        self.fail("locked");
     }
 
     fn reject_auth(&mut self, reason: &str, retry: bool) {
@@ -872,21 +1019,22 @@ impl Session {
         self.queue_v2(frame::CT_JSON, msg.to_string().as_bytes(), self.cfg.handshake_packet);
     }
 
-    fn finish_auth(&mut self, key: &[u8], by_code: bool) {
+    fn finish_auth(&mut self, keys: &Keys, by_code: bool) {
+        self.code_failures = 0;
         if by_code {
-            let hex = auth::to_hex(key);
+            let key = format!("{}{}", secure::KEY_PREFIX, secure::to_hex(&keys.pairing));
             let peer_id = self.peer_id();
-            self.cfg.keys.insert(peer_id.clone(), hex.clone());
+            self.cfg.keys.insert(peer_id.clone(), key.clone());
             self.pairing_code = None;
-            self.info(json!({"event": "paired", "peerId": peer_id, "key": hex, "peer": self.peer}));
+            self.info(json!({"event": "paired", "peerId": peer_id, "key": key, "peer": self.peer}));
         }
         self.become_ready();
     }
 
     fn adopt_peer(&mut self, msg: &Value) {
-        self.peer_nonce = msg.get("nonce").and_then(Value::as_str).and_then(auth::from_hex).unwrap_or_default();
+        self.peer_nonce = msg.get("nonce").and_then(Value::as_str).and_then(secure::from_hex).unwrap_or_default();
         let mut peer = msg.as_object().cloned().unwrap_or_default();
-        for k in ["type", "messageId", "nonce", "auth", "known"] {
+        for k in ["type", "messageId", "nonce", "auth", "known", "secure"] {
             peer.remove(k);
         }
         self.peer = Value::Object(peer);
@@ -910,20 +1058,23 @@ impl Session {
         m.insert("deviceId".into(), json!(self.cfg.device_id));
         m.insert("deviceName".into(), json!(self.cfg.device_name));
         m.insert("maxPacket".into(), json!(self.cfg.max_packet));
-        m.insert("nonce".into(), json!(auth::to_hex(&self.nonce)));
+        m.insert("nonce".into(), json!(secure::to_hex(&self.nonce)));
+        if self.secure() {
+            m.insert("secure".into(), json!(SECURE_VERSION));
+        }
         m
     }
 
     fn become_ready(&mut self) {
         self.state = State::Ready;
-        self.info(json!({"event": "ready", "protocol": 2, "maxPacket": self.tx_packet, "peer": self.peer}));
+        self.info(json!({"event": "ready", "protocol": 2, "encrypted": self.sealing, "maxPacket": self.tx_packet, "peer": self.peer}));
     }
 
     fn become_ready_v1(&mut self, why: &str) {
         self.mode = Mode::V1;
         self.state = State::Ready;
         self.tx_packet = self.cfg.max_packet;
-        self.info(json!({"event": "ready", "protocol": 1, "maxPacket": self.tx_packet, "peer": Value::Null, "reason": why}));
+        self.info(json!({"event": "ready", "protocol": 1, "encrypted": false, "maxPacket": self.tx_packet, "peer": Value::Null, "reason": why}));
     }
 
     fn fail(&mut self, reason: &str) {
@@ -959,10 +1110,22 @@ impl Session {
         }
     }
 
+    fn queue_step(&mut self, step: u8, data: &[u8]) {
+        let mut content = vec![step];
+        content.extend_from_slice(data);
+        self.queue_v2(frame::CT_HANDSHAKE, &content, self.tx_packet);
+    }
+
     fn queue_v2(&mut self, content_type: u8, content: &[u8], packet: usize) {
-        let tid = self.next_v2_tid;
-        self.next_v2_tid = next_tid(tid);
-        self.queue_v2_tid(tid, content_type, content, packet);
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        match self.channel.as_ref().filter(|_| self.sealing) {
+            Some(channel) => {
+                let sealed = channel.seal(seq, content_type, content);
+                self.queue_v2_tid(tid_of(seq), frame::CT_SEALED, &sealed, packet);
+            }
+            None => self.queue_v2_tid(tid_of(seq), content_type, content, packet),
+        }
     }
 
     fn queue_v2_tid(&mut self, tid: u16, content_type: u8, content: &[u8], packet: usize) {

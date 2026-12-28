@@ -7,6 +7,7 @@ from typing import Any
 
 import customtkinter as ctk
 
+import system_start
 from global_hotkeys import normalize
 from quick_flow import CLIPBOARD, CONTEXT_HOTKEYS, DEFAULT_HOTKEYS, QUICK_PROMPT, SHOT, TOGGLE
 from ui_common import IS_MACOS, UI_ACCENT, UI_BG, UI_FONT, UI_LINE, UI_MONO, UI_MUTED, UI_PANEL, UI_TEXT
@@ -81,6 +82,9 @@ class SettingsDialog:
             "hide_dock_icon_enabled": tk.BooleanVar(value=self._hide_dock_icon_enabled),
             "auto_check_updates": tk.BooleanVar(value=self._auto_check_updates),
         }
+        if system_start.packaged():
+            self._flags["open_at_login"] = tk.BooleanVar(value=system_start.opens_at_login())
+            self._switch(page, "Apri all'accensione del computer", self._flags["open_at_login"])
         self._switch(page, "Avvia senza aprire la finestra", self._flags["start_hidden"])
         self._switch(page, "La X nasconde la finestra, il programma resta attivo", self._flags["close_to_background_on_close"])
         self._switch(page, "Icona nella barra dei menu" if IS_MACOS else "Icona vicino all'orologio", self._flags["menu_bar_mode_enabled"])
@@ -163,7 +167,7 @@ class SettingsDialog:
         url.configure(state="readonly")
         url.pack(fill=tk.X, pady=4)
         ctk.CTkLabel(
-            side, text="La chiave resta sul telefono. I messaggi via Bluetooth\nnon sono cifrati.", font=(UI_FONT, 11),
+            side, text="La chiave resta sul telefono. Con l'iPhone i messaggi\nsono cifrati da un capo all'altro.", font=(UI_FONT, 11),
             text_color=UI_MUTED, justify=tk.LEFT,
         ).pack(anchor=tk.W)
 
@@ -209,6 +213,12 @@ class SettingsDialog:
             dialog.destroy()
 
     def _apply_settings(self) -> None:
+        at_login = self._flags.pop("open_at_login", None)
+        if at_login is not None and at_login.get() != system_start.opens_at_login():
+            try:
+                system_start.set_open_at_login(at_login.get())
+            except OSError as exc:
+                self._append_log("Error", f"Apertura all'accensione non impostata: {exc}")
         self._quick_send = self._chosen("send")
         self._quick_prompt = self._quick_prompt_box.get("1.0", tk.END).strip() or QUICK_PROMPT
         self._thinking_level = self._chosen("level")

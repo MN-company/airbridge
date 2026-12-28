@@ -24,8 +24,8 @@ def pair(core: Protocol, drop_every: int = 0):
         "deviceId": "web-1", "deviceName": "iPhone", "maxPacket": 180, "handshakePacket": 20,
         "caps": ["images"],
     })
-    desktop.link_up(os.urandom(16))
-    phone.link_up(os.urandom(16))
+    desktop.link_up(os.urandom(64))
+    phone.link_up(os.urandom(64))
     return desktop, phone
 
 

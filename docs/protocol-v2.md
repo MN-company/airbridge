@@ -65,6 +65,8 @@ The CRC-32 (IEEE) covers `content_type` and `content`.
 | 0 | UTF-8 JSON object |
 | 1 | gzip of a UTF-8 JSON object (used from 600 bytes) |
 | 2 | bundle: `"bgp2" flags(1) meta_len(4) image_len(4) meta image`; flag bit 0 = `meta` is gzipped |
+| 3 | one step of the key agreement, see §7 |
+| 4 | encrypted `content_type \| content`, see §7 |
 
 A bundle carries a JSON object plus one binary image without base64.
 
@@ -80,8 +82,10 @@ A bundle carries a JSON object plus one binary image without base64.
   then reports `send_failed`.
 - Duplicates are recognised (last 128 `tid`s) and re-acknowledged, never
   delivered twice.
-- Messages are delivered to the application in `tid` order. A gap is held for
-  4 s, then skipped (`message_lost`).
+- Messages are delivered to the application in `tid` order. When a later one is
+  complete and an earlier one has not even begun to arrive, the receiver sends
+  an empty NACK for it every 400 ms. A gap is held for 12 s, then skipped
+  (`message_lost`).
 
 ## 5. Handshake
 
@@ -89,7 +93,7 @@ The **GATT central speaks first**.
 
 ```
 central    → hello      {type, protocol: 2, role, app, appVersion, caps[],
-                         deviceId, deviceName, maxPacket, nonce, messageId, …}
+                         deviceId, deviceName, maxPacket, nonce, secure, messageId, …}
 peripheral → hello_ack  {same fields, auth: "none" | "required", known: bool}
 ```
 
@@ -118,26 +122,57 @@ Only in layout A.
 Protocol 1 has no ACK/NACK, no ordering and no pairing; the application
 messages are the same.
 
-## 7. Pairing (layout B)
+## 7. Pairing and encryption (layout B)
 
-Purpose: the desktop only talks to a phone the user approved. It is **not**
-encryption: packets travel in clear over BLE, so someone within radio range
-with a sniffer can read them.
+Layout B is always encrypted end to end, between the page on the phone and the
+desktop program. Layout A (Android 0.2.x) has neither pairing nor encryption.
 
-First time:
+Building blocks: ristretto255 (Curve25519), ML-KEM-768 (FIPS 203), CPace
+(draft-irtf-cfrg-cpace-14, ristretto255 + SHA-512, initiator/responder),
+HKDF-SHA256, HMAC-SHA256, ChaCha20-Poly1305. The construction uses standard
+parts and is tested against the official CPace vectors; it has **not** been
+audited by a third party.
 
-1. `hello_ack` says `auth: "required", known: false`.
-2. The desktop shows a 6-digit code; the user types it on the phone.
-3. Both sides derive `K = PBKDF2-HMAC-SHA256(code, "airbridge2" ‖ central_nonce ‖ peripheral_nonce, 100000 rounds, 32 bytes)`.
-4. `central → auth {method: "code", proof}` with
-   `proof = HMAC-SHA256(K, "airbridge2-central" ‖ central_nonce ‖ peripheral_nonce)`.
-5. `peripheral → auth_ok {proof}` with the label `airbridge2-peripheral`, or
-   `auth_fail {reason, retry}`. Three wrong codes lock the attempt.
-6. Both sides store `K` for the other's `deviceId`.
+Both hellos carry `secure: 1`; a peer without it is refused (`peer_too_old`),
+never served in clear. `H` = SHA-256 of both hello messages, each preceded by
+its length. The steps travel as content type 3, `step(1) | data`:
 
-Next times: `known: true`, the central sends `auth {method: "key", proof}`
-computed with the stored `K` and the fresh nonces; no code is shown. Nothing
-is delivered to either application before the proofs are verified.
+| step | direction | data |
+|---|---|---|
+| 1 offer | central → peripheral | `method(1) · point(32) · ML-KEM public key(1184)` |
+| 2 answer | peripheral → central | `point(32) · ML-KEM ciphertext(1088) · tag(32)` |
+| 3 confirm | central → peripheral | `tag(32)` |
+
+- **Method 1, code** (first time): the points are CPace, password = the 6-digit
+  code shown on the computer, `sid = H`.
+- **Method 2, key** (afterwards): the points are plain Diffie-Hellman on
+  ristretto255; the stored pairing key enters the derivation.
+
+`T = SHA-256(lv("AirBridge 2 secure") ‖ lv(H) ‖ lv(offer) ‖ lv(answer without tag))`.
+HKDF, with salt `T` and input `lv(CPace ISK or DH secret) ‖ lv(ML-KEM secret) ‖
+lv(pairing key or empty)`, gives the two confirmation keys (tag = HMAC over
+`T`), one key per direction, and after method 1 the pairing key both sides
+store. Every link has new keys.
+
+A message is then content type 4: ChaCha20-Poly1305 of `content_type | content`
+with nonce = 4 zero bytes ‖ 64-bit message number. The number is not sent:
+`tid` is its low part. Once the peer is verified, messages in clear, damaged,
+repeated or moved to another position are dropped.
+
+What it gives:
+
+- recorded traffic cannot be read later, even by a quantum computer, unless
+  both Curve25519 and ML-KEM fall;
+- recorded traffic does not allow testing codes; an active attacker has one
+  guess per attempt. Three attempts close pairing for 30 s and the code changes.
+
+What it does not give: the pairing itself resists an attacker who is present
+*at that moment* with a quantum computer only as far as Curve25519 does; ACK, NACK
+and ping are not authenticated, so someone in range can disturb the link (as
+with any radio) but not read or forge messages; sizes and timing are visible;
+and the AI service, of course, reads the prompts.
+
+Pairing keys from 3.0 and earlier are ignored: the phone pairs once more.
 
 ## 8. Application messages
 
@@ -167,12 +202,12 @@ The API key is never part of any message.
 
 | Check | Result |
 |---|---|
-| Protocol core unit and integration tests, including lossy links, 0.2.x fallback, pairing, impostor, reload (`cargo test`) | pass |
+| Protocol core unit and integration tests, including lossy links, 0.2.x fallback, pairing, reload, encryption, official CPace vectors, code guessing, forged and replayed messages (`cargo test`) | pass |
 | Real bridge page in Chromium ↔ real desktop client over a simulated lossy link, mocked AI services (`tests/e2e`) | pass |
 | Desktop interface driven by a fake phone (`tests/ui`) on Linux, macOS and Windows | pass |
 | Text reading, system-wide shortcuts and focus on macOS and Windows (`tests/system`) | pass, see the note |
 | Real Bluetooth: macOS desktop 2.1 ↔ iPhone in Bluefy, with a real key | works, confirmed by the user on 2026-12-28 |
-| The same with desktop 3.0 | **not run yet** |
+| The same with desktop 3.0 and later, encrypted | **not run yet** |
 | Real Bluetooth: Windows desktop ↔ iPhone | **not run yet** |
 | Real Bluetooth: desktop ↔ Android app 0.2.4 | **not run yet** (simulated only) |
 | Android app speaking protocol 2 | not implemented: the Android app stays on 0.2.4 / protocol 1 |

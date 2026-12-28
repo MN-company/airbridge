@@ -4,7 +4,7 @@
 
 import { PROVIDERS, shortList, streamGenerate } from "./providers.js";
 
-export const APP_VERSION = "2.1.0";
+export const APP_VERSION = "3.1.0";
 export const CAPS = ["images", "web_search", "thinking", "cancel", "partial_delta"];
 const PARTIAL_MIN_CHARS = 24;
 const PARTIAL_MAX_WAIT_MS = 150;
@@ -98,7 +98,7 @@ export class BridgeController {
       keys: this.keys,
       extra: { defaultModel: model || "" },
     });
-    this.session.linkUp(randomBytes(16));
+    this.session.linkUp(randomBytes(64));
     this._setState("handshake");
     this.timer = setInterval(() => this._tick(), TICK_MS);
     this._pump();
@@ -177,14 +177,11 @@ export class BridgeController {
         this._saveKey(event.peerId, event.key);
         this._log(`Abbinato con ${event.peer?.deviceName || event.peerId}`);
         break;
-      case "forget_key":
-        this._saveKey(event.peerId, null);
-        break;
       case "ready":
         this.peerCaps = event.peer?.caps || [];
         this.sendInfo();
-        this._setState("ready", { peer: event.peer, protocol: event.protocol, maxPacket: event.maxPacket });
-        this._log(`Collegato a ${event.peer?.deviceName || "computer"} (protocollo ${event.protocol})`);
+        this._setState("ready", { peer: event.peer, encrypted: event.encrypted, maxPacket: event.maxPacket });
+        this._log(`Collegato a ${event.peer?.deviceName || "computer"} ${event.encrypted ? ", messaggi cifrati" : ""}`);
         break;
       case "auth_failed":
         this._setState("auth_failed", { reason: event.reason });

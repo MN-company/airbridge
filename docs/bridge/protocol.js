@@ -81,8 +81,8 @@ export class Session {
     if (rc !== 0) throw new Error(decoder.decode(this.p._read()));
   }
 
-  /** `nonce`: 16 fresh random bytes. */
-  linkUp(nonce) { this._call(OP.LINK_UP, nonce); }
+  /** `entropy`: 64 fresh random bytes, for the keys too. */
+  linkUp(entropy) { this._call(OP.LINK_UP, entropy); }
   receive(packet) { this._call(OP.RECEIVE, packet); }
   sendJson(message) { this._call(OP.SEND_JSON, message); }
   sendBundle(metadata, image) {

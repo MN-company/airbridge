@@ -8,6 +8,7 @@ import queue
 import re
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -42,6 +43,7 @@ else:
             self._dnd_ready = False
 
 
+import system_start
 from global_hotkeys import GlobalHotkeys, normalize
 from main_window import MainWindow
 from quick_flow import CLIPBOARD, DEFAULT_HOTKEYS, QUICK_PROMPT, SHOT, TOGGLE, QuickFlow
@@ -134,9 +136,10 @@ ROLE_LABELS = {
     "Phone error": "Errore dal telefono",
 }
 
-APP_VERSION = "3.0.0"
-BRIDGE_PAGE_URL = "https://mn-company.github.io/bluetooth-gemini-chat/bridge/"
+APP_VERSION = "3.1.0"
 GITHUB_REPO = "MN-company/bluetooth-gemini-chat"
+SITE_URL = "https://mn-company.github.io/bluetooth-gemini-chat/"
+BRIDGE_PAGE_URL = f"{SITE_URL}bridge/"
 
 
 if objc is not None and NSObject is not None:
@@ -303,6 +306,8 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
             self.root.after(300, self._hide_to_background)
         self._poll_scheduled = False
         self.root.protocol("WM_DELETE_WINDOW", self.on_window_close)
+        if self._is_macos:  # opening the app again while it runs in the background
+            self.root.createcommand("::tk::mac::ReopenApplication", self._show_main_window)
         self.root.after(100, self._poll_events)
         self.root.after(1200, self._maybe_auto_connect_on_start)
         self.root.after(1500, self._maybe_show_permissions_onboarding)
@@ -669,6 +674,12 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
                 messagebox.showinfo("Aggiornamenti", f"Hai già l'ultima versione pubblicata ({APP_VERSION}).", parent=self.root)
             return
         self._append_log("System", f"Aggiornamento disponibile: {tag} (tu hai {APP_VERSION})")
+        if system_start.packaged():
+            if ask and messagebox.askyesno(
+                "Aggiornamenti", f"È disponibile la {tag}. La installo adesso? AirBridge si chiude e si riapre da solo.", parent=self.root,
+            ):
+                system_start.start_update(SITE_URL, self._runtime_bridge_dir)
+            return
         if ask and messagebox.askyesno("Aggiornamenti", f"È disponibile la {tag}. Apro la pagina per scaricarla?", parent=self.root):
             webbrowser.open(str(release.get("html_url", "")), new=2)
 
@@ -1791,6 +1802,9 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
             if payload_type == "hide_overlay":
                 self.events.put({"type": "hide_overlay"})
                 continue
+            if payload_type == "show_window":
+                self.events.put({"type": "show_window"})
+                continue
             if payload_type == "toggle_visibility":
                 self.events.put({"type": "toggle_visibility"})
 
@@ -2008,7 +2022,7 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
             SHOT: self.on_quick_shot, CLIPBOARD: self.on_quick_clipboard, TOGGLE: self.on_quick_toggle,
             "quick_close": self.on_quick_close, "quick_details": self.quick.toggle_details,
             "quick_retry": self.on_quick_retry, "quick_ask": self.on_quick_ask,
-            "hide_overlay": self.quick.mute, "toggle_visibility": self._toggle_app_visibility,
+            "hide_overlay": self.quick.mute, "toggle_visibility": self._toggle_app_visibility, "show_window": self._show_main_window,
         }.get(str(event_type))
         if simple is not None:
             simple()
@@ -2345,6 +2359,9 @@ def _self_test(app: DesktopChatApp, target: str) -> None:
 
 
 if __name__ == "__main__":
+    _lock = system_start.claim_single_run(ensure_runtime_dir())
+    if _lock is None:
+        sys.exit(0)  # already open: that copy shows its window
     _app = DesktopChatApp()
     if os.environ.get("AIRBRIDGE_SELF_TEST"):
         _app.root.after(4000, lambda: _self_test(_app, os.environ["AIRBRIDGE_SELF_TEST"]))

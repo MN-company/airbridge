@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="AirBridge"
-BUNDLE_ID="com.mncompany.bluetoothgeminichat"
+BUNDLE_ID="com.mncompany.airbridge"
 OS_NAME="$(uname -s)"
 PYTHON="${PYTHON:-python3}"
 APP_VERSION="$(
@@ -66,6 +66,11 @@ if [ "$OS_NAME" = "Darwin" ] && [ -d "$ROOT_DIR/dist/$APP_NAME.app" ]; then
       || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $APP_VERSION" "$INFO_PLIST"
     /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'AirBridge uses Bluetooth to talk to your phone, which runs the AI requests.'" "$INFO_PLIST" >/dev/null 2>&1 || true
   fi
+  # Info.plist changed after PyInstaller signed: sign again (ad hoc, no paid
+  # account), or macOS sees a damaged app and forgets the permissions.
+  codesign --force --deep --sign - "$ROOT_DIR/dist/$APP_NAME.app"
+  codesign --verify --deep --strict "$ROOT_DIR/dist/$APP_NAME.app"
+  DMG="$ROOT_DIR/dist/$APP_NAME-macos-$(uname -m).dmg"
   mkdir -p "$ROOT_DIR/dist/dmg-root"
   rm -rf "$ROOT_DIR/dist/dmg-root/$APP_NAME.app" "$ROOT_DIR/dist/dmg-root/Applications"
   cp -R "$ROOT_DIR/dist/$APP_NAME.app" "$ROOT_DIR/dist/dmg-root/"
@@ -75,8 +80,8 @@ if [ "$OS_NAME" = "Darwin" ] && [ -d "$ROOT_DIR/dist/$APP_NAME.app" ]; then
     -srcfolder "$ROOT_DIR/dist/dmg-root" \
     -ov \
     -format UDZO \
-    "$ROOT_DIR/dist/$APP_NAME-macos.dmg"
-  echo "DMG pronta: $ROOT_DIR/dist/$APP_NAME-macos.dmg"
+    "$DMG"
+  echo "DMG pronta: $DMG"
 elif [ "$OS_NAME" = "Linux" ] && [ -d "$ROOT_DIR/dist/$APP_NAME" ]; then
   echo "Build Linux pronta: $ROOT_DIR/dist/$APP_NAME"
   tar -C "$ROOT_DIR/dist" -czf "$ROOT_DIR/dist/$APP_NAME-linux.tar.gz" "$APP_NAME"

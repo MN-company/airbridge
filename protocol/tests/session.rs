@@ -37,8 +37,8 @@ impl Link {
     }
 
     fn up(&mut self) {
-        self.a.link_up(self.now, &[0xA1; 16]);
-        self.b.link_up(self.now, &[0xB2; 16]);
+        self.a.link_up(self.now, &[0xA1; 64]);
+        self.b.link_up(self.now, &[0xB2; 64]);
     }
 
     /// Move packets both ways until quiet, advancing the clock by `step` ms per round.
@@ -108,6 +108,8 @@ fn paired_link() -> Link {
     link.a.submit_code(link.now, "482913").unwrap();
     link.run(3, 50);
     assert!(link.a.is_ready() && link.b.is_ready());
+    assert_eq!(infos(&link.a_events, "ready")[0]["encrypted"], true);
+    assert_eq!(infos(&link.b_events, "ready")[0]["encrypted"], true);
     link
 }
 
@@ -149,7 +151,7 @@ fn page_reload_reconnects_to_a_long_lived_desktop_session() {
     link.a = Session::new(cfg(page));
     link.a_events.clear();
     link.b_events.clear();
-    link.a.link_up(link.now, &[0xC3; 16]);
+    link.a.link_up(link.now, &[0xC3; 64]);
     link.run(4, 50);
     assert!(link.a.is_ready() && link.b.is_ready());
     assert_eq!(infos(&link.b_events, "link_reset").len(), 1);
@@ -206,17 +208,160 @@ fn wrong_code_three_times_locks_pairing() {
 }
 
 #[test]
+fn locked_pairing_refuses_even_the_right_code_for_a_while() {
+    let mut link = Link::new(Session::new(cfg(page_b())), Session::new(cfg(desktop_b())));
+    link.b.set_pairing_code("482913");
+    link.up();
+    link.run(3, 50);
+    for _ in 0..3 {
+        link.a.submit_code(link.now, "000000").unwrap();
+        link.run(3, 50);
+    }
+    let retry = |link: &mut Link, seed: u8| {
+        link.a = Session::new(cfg(page_b()));
+        link.a.link_up(link.now, &[seed; 64]);
+        link.run(3, 50);
+        link.b.set_pairing_code("654321");
+        link.a.submit_code(link.now, "654321").unwrap();
+        link.run(3, 50);
+        link.a.is_ready() && link.b.is_ready()
+    };
+    assert!(!retry(&mut link, 0xC1));
+    link.now += 31_000;
+    assert!(retry(&mut link, 0xC2));
+}
+
+/// Whoever reconnects after every guess, without ever confirming, must not
+/// get more than three guesses at the same code.
+#[test]
+fn reconnecting_does_not_give_more_guesses() {
+    let mut link = Link::new(Session::new(cfg(page_b())), Session::new(cfg(desktop_b())));
+    link.b.link_up(link.now, &[0xB2; 64]);
+    let mut answers = 0;
+    for guess in 0..10u8 {
+        link.b.set_pairing_code("482913"); // the desktop repeats the same code
+        link.a = Session::new(cfg(page_b()));
+        link.a.link_up(link.now, &[guess + 1; 64]);
+        link.run(2, 50);
+        if link.a.submit_code(link.now, "000000").is_err() {
+            continue;
+        }
+        while let Some(p) = link.a.poll_packet(link.now) {
+            link.b.receive(link.now, &p);
+        }
+        while let Some(p) = link.b.poll_packet(link.now) {
+            if p[1] == frame::T_DATA && p[5] == 0 && p[4] == 0 && p[8] == frame::CT_HANDSHAKE {
+                answers += 1;
+            }
+        }
+    }
+    assert_eq!(answers, 3);
+}
+
+#[test]
 fn impostor_with_wrong_key_falls_back_to_code_and_gets_nothing() {
     let mut page = page_b();
-    page["keys"] = json!({"mac-1": "00".repeat(32)});
+    page["keys"] = json!({"mac-1": format!("s1:{}", "00".repeat(32))});
     let mut desk = desktop_b();
-    desk["keys"] = json!({"iphone-1": "11".repeat(32)});
+    desk["keys"] = json!({"iphone-1": format!("s1:{}", "11".repeat(32))});
     let mut link = Link::new(Session::new(cfg(page)), Session::new(cfg(desk)));
     link.up();
     link.run(4, 50);
     assert!(!link.a.is_ready() && !link.b.is_ready());
-    assert_eq!(infos(&link.a_events, "forget_key").len(), 1);
     assert_eq!(infos(&link.a_events, "need_code")[0]["reason"], "bad_key");
+    assert_eq!(infos(&link.b_events, "pairing_started")[0]["reason"], "bad_key");
+    // The real owner can pair again.
+    link.b.set_pairing_code("482913");
+    link.a.submit_code(link.now, "482913").unwrap();
+    link.run(4, 50);
+    assert!(link.a.is_ready() && link.b.is_ready());
+}
+
+#[test]
+fn keys_from_before_encryption_need_a_new_pairing() {
+    let mut page = page_b();
+    page["keys"] = json!({"mac-1": "22".repeat(32)});
+    let mut desk = desktop_b();
+    desk["keys"] = json!({"iphone-1": "22".repeat(32)});
+    let mut link = Link::new(Session::new(cfg(page)), Session::new(cfg(desk)));
+    link.up();
+    link.run(4, 50);
+    assert_eq!(infos(&link.a_events, "need_code")[0]["reason"], "first_pairing");
+}
+
+#[test]
+fn an_older_version_is_refused_not_served_in_clear() {
+    // What 3.0 sends: the same hello without "secure".
+    let hello = json!({"type":"hello","protocol":2,"deviceId":"old","nonce":"00".repeat(16),"maxPacket":180}).to_string();
+    let mut desk = Session::new(cfg(desktop_b()));
+    desk.link_up(0, &[1; 64]);
+    for p in frame::split_v2(0, &frame::wrap_body(frame::CT_JSON, hello.as_bytes()), 20).unwrap() {
+        desk.receive(0, &p);
+    }
+    let mut events = vec![];
+    while let Some(e) = desk.poll_event() {
+        events.push(e);
+    }
+    assert_eq!(infos(&events, "auth_failed")[0]["reason"], "peer_too_old");
+    assert!(desk.send_json(0, b"{}").is_err());
+}
+
+#[test]
+fn weak_randomness_is_refused() {
+    let mut desk = Session::new(cfg(desktop_b()));
+    desk.link_up(0, &[1; 16]);
+    assert!(matches!(desk.poll_event(), Some(Event::Info(t)) if t.contains("weak_randomness")));
+}
+
+/// Everything an eavesdropper sees after the handshake must be unreadable,
+/// and nothing they inject may reach the application.
+#[test]
+fn the_link_is_sealed_and_refuses_injected_messages() {
+    let mut link = paired_link();
+    let secret = "domanda-segretissima";
+    link.b.send_json(link.now, json!({"type":"prompt","messageId":"s","prompt":secret}).to_string().as_bytes()).unwrap();
+    let mut air = vec![];
+    while let Some(p) = link.b.poll_packet(link.now) {
+        air.extend_from_slice(&p[8..]);
+        link.a.receive(link.now, &p);
+    }
+    assert!(!air.windows(6).any(|w| secret.as_bytes().windows(6).any(|s| s == w)));
+    link.run(3, 50);
+    assert_eq!(messages(&link.a_events)[0].0["prompt"], secret);
+
+    // In clear, sealed with rubbish, or replayed at another position.
+    let tid = 60;
+    for (n, body) in [
+        frame::wrap_body(frame::CT_JSON, br#"{"type":"result","messageId":"s","text":"falso"}"#),
+        frame::wrap_body(frame::CT_SEALED, &[7; 40]),
+        air.clone(),
+    ].into_iter().enumerate() {
+        for p in frame::split_v2(tid + n as u16, &body, 180).unwrap() {
+            link.b.receive(link.now, &p);
+        }
+    }
+    link.run(3, 50);
+    assert!(messages(&link.b_events).is_empty());
+}
+
+#[test]
+fn message_numbers_go_round_without_reusing_a_nonce() {
+    let mut link = paired_link();
+    for i in 0..66_000u32 {
+        link.b.send_json(link.now, format!("{{\"n\":{i}}}").as_bytes()).unwrap();
+        while let Some(p) = link.b.poll_packet(link.now) {
+            link.a.receive(link.now, &p);
+        }
+        while let Some(p) = link.a.poll_packet(link.now) {
+            link.b.receive(link.now, &p);
+        }
+        while let Some(e) = link.a.poll_event() {
+            link.a_events.push(e);
+        }
+    }
+    let got = messages(&link.a_events);
+    assert_eq!(got.len(), 66_000);
+    assert_eq!(got.last().unwrap().0["n"], 65_999);
 }
 
 #[test]
@@ -247,6 +392,25 @@ fn lost_single_packet_messages_are_resent_and_stay_in_order() {
     link.run(60, 100);
     let seqs: Vec<u64> = messages(&link.b_events).iter().map(|(m, _)| m["seq"].as_u64().unwrap()).collect();
     assert_eq!(seqs, (0..8).collect::<Vec<u64>>());
+}
+
+/// The same message lost three times in a row still arrives, and quickly.
+#[test]
+fn a_message_lost_again_and_again_leaves_no_hole() {
+    let mut link = paired_link();
+    let mut lost = 0;
+    link.drop_ab = Box::new(move |_, p| {
+        let hit = p[1] == frame::T_DATA && p[2..4] == [0, 4] && lost < 3;
+        lost += hit as u32;
+        hit
+    });
+    for i in 0..8 {
+        link.a.send_json(link.now, json!({"type":"partial","seq":i}).to_string().as_bytes()).unwrap();
+    }
+    link.run(20, 100); // two seconds
+    let seqs: Vec<u64> = messages(&link.b_events).iter().map(|(m, _)| m["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, (0..8).collect::<Vec<u64>>());
+    assert!(infos(&link.b_events, "message_lost").is_empty());
 }
 
 #[test]
@@ -384,7 +548,7 @@ fn desktop_v2_falls_back_to_v1_with_android_0_2_4() {
     let mut desktop = Session::new(cfg(desktop_a()));
     let mut phone = LegacyAndroid { chunks: Default::default(), out: vec![], seen: vec![], tid: 0 };
     let (mut now, mut events) = (1_000u64, vec![]);
-    desktop.link_up(now, &[7; 16]);
+    desktop.link_up(now, &[7; 64]);
     pump_legacy(&mut desktop, &mut phone, &mut now, &mut events);
     assert_eq!(desktop.protocol(), 1);
     assert_eq!(infos(&events, "ready")[0]["protocol"], 1);
@@ -404,7 +568,7 @@ fn desktop_v2_falls_back_to_v1_with_android_0_2_4() {
 #[test]
 fn desktop_v2_falls_back_to_v1_when_hello_gets_no_answer() {
     let mut desktop = Session::new(cfg(desktop_a()));
-    desktop.link_up(0, &[7; 16]);
+    desktop.link_up(0, &[7; 64]);
     while desktop.poll_packet(0).is_some() {}
     desktop.tick(1_999);
     assert_eq!(desktop.protocol(), 0);
@@ -416,7 +580,7 @@ fn desktop_v2_falls_back_to_v1_when_hello_gets_no_answer() {
 fn v2_peripheral_serves_a_0_2_x_desktop_in_v1() {
     let mut phone = Session::new(cfg(json!({"gattRole":"peripheral","role":"bridge","app":"android",
         "appVersion":"2.0.0","deviceId":"droid","deviceName":"Pixel","maxPacket":180,"allowV1":true})));
-    phone.link_up(0, &[9; 16]);
+    phone.link_up(0, &[9; 64]);
     for p in frame::split_v1(1, br#"{"type":"prompt","messageId":"old","prompt":"hi"}"#, 20).unwrap() {
         phone.receive(10, &p);
     }

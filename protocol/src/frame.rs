@@ -15,6 +15,10 @@ pub const T_PONG: u8 = 4;
 pub const CT_JSON: u8 = 0;
 pub const CT_JSON_GZIP: u8 = 1;
 pub const CT_BUNDLE: u8 = 2;
+/// One step of the key agreement, in clear: `step(1) | data`.
+pub const CT_HANDSHAKE: u8 = 3;
+/// ChaCha20-Poly1305 of `content_type | content`.
+pub const CT_SEALED: u8 = 4;
 
 /// Legacy binary ping/pong: FE FD type ts(4) status.
 pub const LEGACY_PING_MAGIC: [u8; 2] = [0xFE, 0xFD];

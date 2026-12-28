@@ -137,18 +137,29 @@ The desktop client is cross-platform. The bridge runs on the phone.
 
 ### Desktop
 
-macOS and Linux (Python 3.10-3.13 with Tk):
+One command installs the app and opens it; the same command updates it.
+
+macOS and Linux:
 
 ```bash
-./scripts/run_desktop.sh
+curl -fsSL https://mn-company.github.io/bluetooth-gemini-chat/install.sh | bash
 ```
 
-Windows (Python 3.10-3.13): double-click `scripts\run_desktop.bat`.
+Windows (PowerShell):
 
-Both install what they need the first time and after an update. The packaged
-app, when published, is on the
-[releases page](https://github.com/MN-company/bluetooth-gemini-chat/releases); it
-is not signed, so the system asks for confirmation the first time. Settings and
+```powershell
+irm https://mn-company.github.io/bluetooth-gemini-chat/install.ps1 | iex
+```
+
+Afterwards open AirBridge like any other app. It stays in the menu bar (Windows:
+near the clock) so the shortcuts work with the window closed. The app is not
+signed with a paid certificate: installed with the command it opens without
+warnings, downloaded by hand from the
+[releases page](https://github.com/MN-company/bluetooth-gemini-chat/releases) the
+system asks for confirmation. After an update macOS asks again for its permissions.
+
+From the source instead (Python 3.10-3.13 with Tk): `./scripts/run_desktop.sh`, or
+`scripts\run_desktop.bat` on Windows. Settings and
 chats live in `~/.airbridge` and are shared by the script and the app.
 
 ### Quick replies
@@ -199,8 +210,11 @@ computer: the only link is Bluetooth.
 4. In the page tap **Collega**, choose "AirBridge", and type the 6-digit code
    the computer shows. Later connections need no code.
 
-Keep the page in the foreground while you use it. The code stops other
-devices from posing as your phone; it does not encrypt the Bluetooth traffic.
+Keep the page in the foreground while you use it. Messages
+between the iPhone page and the computer are end-to-end encrypted with a hybrid of
+Curve25519 and post-quantum ML-KEM-768; the code protects the first key exchange
+([details and limits](docs/protocol-v2.md#7-pairing-and-encryption-layout-b), not
+audited by a third party). The Android 0.2.x link is not encrypted.
 The library-of-documents feature is Android only.
 
 ## Useful paths

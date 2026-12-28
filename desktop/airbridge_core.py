@@ -104,9 +104,9 @@ class Session:
         if rc != 0:
             raise ProtocolError(self._p._read().decode("utf-8", "replace"))
 
-    def link_up(self, nonce: bytes) -> None:
-        """Start the handshake. ``nonce`` must be 16 fresh random bytes."""
-        self._op(OP_LINK_UP, nonce)
+    def link_up(self, entropy: bytes) -> None:
+        """Start the handshake. ``entropy``: 64 fresh random bytes, for the keys too."""
+        self._op(OP_LINK_UP, entropy)
 
     def receive(self, packet: bytes) -> None:
         self._op(OP_RECEIVE, packet)

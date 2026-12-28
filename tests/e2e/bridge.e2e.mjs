@@ -265,6 +265,8 @@ try {
   assert.ok(connected.event.caps.includes("images") && !connected.event.caps.includes("containers"));
   await waitDesktop(ev("paired"), "paired");
   await waitState("ready");
+  assert.equal(connected.event.encrypted, true);
+  assert.match(await page.locator("#state-detail").textContent(), /messaggi cifrati/);
   await shot("bridge-3-ready.png");
 
   // 2. Prompt with a screenshot over a lossy link, streamed answer back.
@@ -393,7 +395,7 @@ try {
   await waitState("ready");
 
   // 8. A stranger without the key or the code gets nothing.
-  await page.evaluate(() => localStorage.setItem("airbridge.keys", JSON.stringify({ "desktop-e2e": "00".repeat(32) })));
+  await page.evaluate(() => localStorage.setItem("airbridge.keys", JSON.stringify({ "desktop-e2e": `s1:${"00".repeat(32)}` })));
   const mark2 = desktopEvents.length;
   await page.reload();
   await page.waitForFunction(() => !document.getElementById("connect").disabled);

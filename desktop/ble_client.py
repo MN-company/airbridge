@@ -391,7 +391,7 @@ class BleChatClient:
     # ── Link machinery shared by both transports ──────────────────────────
 
     def _start_link(self, link: _Link) -> None:
-        link.session.link_up(os.urandom(16))
+        link.session.link_up(os.urandom(64))
         link.tasks = [
             self._loop.create_task(self._pump(link)),
             self._loop.create_task(self._ticker(link)),
@@ -544,6 +544,7 @@ class BleChatClient:
                     "max_packet_size": link.max_packet,
                     "bridge": link.kind,
                     "protocol": link.protocol,
+                    "encrypted": bool(event.get("encrypted")),
                     "caps": list(link.caps),
                     "default_model": str(peer.get("defaultModel") or ""),
                 }
@@ -588,9 +589,10 @@ class BleChatClient:
             self._emit(
                 {
                     "type": "error",
-                    "text": "Abbinamento rifiutato: troppi codici sbagliati. Ricollega l'iPhone per un nuovo codice."
-                    if event.get("reason") == "locked"
-                    else f"Abbinamento non riuscito ({event.get('reason')})",
+                    "text": {
+                        "locked": "Troppi codici sbagliati. Aspetta mezzo minuto, poi ricollega l'iPhone.",
+                        "peer_too_old": "La pagina sull'iPhone è di una versione precedente: ricaricala in Bluefy.",
+                    }.get(str(event.get("reason")), f"Abbinamento non riuscito ({event.get('reason')})"),
                 }
             )
         elif name == "link_reset":

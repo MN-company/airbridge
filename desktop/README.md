@@ -1,6 +1,6 @@
 # AirBridge sul computer
 
-Avvio: `../scripts/run_desktop.sh` su Mac e Linux, `..\scripts\run_desktop.bat` su Windows
+Installazione con un comando: vedi il [README](../README.md#quick-start). Dal codice: `../scripts/run_desktop.sh` su Mac e Linux, `..\scripts\run_desktop.bat` su Windows
 (la prima volta installa da solo quello che serve; su Windows serve Python, per esempio 3.12).
 
 ## Uso
@@ -36,6 +36,7 @@ cartella; gli originali restano dove sono. La chiave API non arriva mai sul comp
 | `screen_text.py`, `global_hotkeys.py` | lettura del testo, scorciatoie di sistema |
 | `ble_client.py`, `airbridge_core.py` | Bluetooth, nucleo Rust del protocollo (`../protocol`) |
 | `windows_peripheral.py` | il computer Windows come periferica per l'iPhone |
+| `system_start.py` | una sola copia aperta, apertura all'accensione, aggiornamento |
 | `settings_store.py`, `chat_sessions.py`, `runtime_dir.py` | dati |
 | `pdf_context.py`, `context_store.py` | PDF e librerie |
 
