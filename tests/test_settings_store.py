@@ -16,7 +16,7 @@ class SettingsMigrationTests(unittest.TestCase):
     def test_0_2_settings_are_kept_and_upgraded(self) -> None:
         old = {
             "system_instructions": "Rispondi breve",
-            "overlay_width": 500,
+            "hotkey_shot_ask": "Cmd+Shift+Y",
             "last_connected_address": "AA:BB:CC:DD:EE:FF",
             "auto_check_updates": False,
         }
@@ -28,6 +28,17 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual(new["connection_mode"], "auto")
         self.assertEqual(new["paired_bridges"], {})
         self.assertTrue(new["device_id"].startswith("desktop-"))
+
+    def test_overlay_options_become_the_quick_reply_ones(self) -> None:
+        new = migrate({
+            "settings_version": 2, "overlay_corner": "top_right", "overlay_font_size": 12, "overlay_width": 500,
+            "overlay_auto_dismiss_ms": 18000, "thinking_budget": 8192, "macos_screenshot_mode": "native_toolbar",
+        })
+        self.assertEqual(
+            (new["quick_corner"], new["quick_size"], new["quick_seconds"], new["thinking_level"], new["macos_screenshot_mode"]),
+            ("top_right", "small", 20, "medium", "selection"),
+        )
+        self.assertFalse([key for key in new if key.startswith("overlay_")])
 
     def test_migration_is_stable(self) -> None:
         once = migrate({})

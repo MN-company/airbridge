@@ -43,7 +43,7 @@ def prepare(settings: dict | None) -> Path:
     shutil.copytree(ROOT / "desktop", desk, ignore=shutil.ignore_patterns("__pycache__", ".venv*", "settings.json", "chat_*.json"))
     if settings is not None:
         (desk / "settings.json").write_text(json.dumps(settings))
-    os.environ["HOME"] = str(work)
+    os.environ["HOME"] = os.environ["USERPROFILE"] = str(work)
     sys.path.insert(0, str(desk))
     return desk
 
@@ -56,7 +56,7 @@ def grab(app, path: str) -> None:
     ImageGrab.grab().save(path)
 
 
-def run(scenario, settings: dict | None = None, geometry: str = "1240x780+20+20"):
+def run(scenario, settings: dict | None = None, geometry: str = "560x720+40+40"):
     desk = prepare(settings)
     import ble_client
 
@@ -66,7 +66,7 @@ def run(scenario, settings: dict | None = None, geometry: str = "1240x780+20+20"
     app_module.BleChatClient = FakeClient
     application = app_module.DesktopChatApp()
     application.root.geometry(geometry)
-    result: dict = {"desk": desk, "client": FakeClient.instances[-1], "error": None}
+    result: dict = {"desk": desk, "data": desk.parent / ".airbridge", "client": FakeClient.instances[-1], "error": None}
 
     def step():
         try:

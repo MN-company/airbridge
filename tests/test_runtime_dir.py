@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "desktop"))
 
 import install_macos_quick_action as quick  # noqa: E402
-from runtime_dir import ensure_runtime_dir  # noqa: E402
+from runtime_dir import adopt_old_data, ensure_runtime_dir  # noqa: E402
 
 
 class RuntimeDirTests(unittest.TestCase):
@@ -35,8 +35,20 @@ class RuntimeDirTests(unittest.TestCase):
                 quick.ensure_runtime_dir = real
             new = home / ".airbridge" / "ask_airbridge_shot.sh"
             old = home / ".gemini_ble" / "ask_gemini_ble_shot.sh"
-            self.assertIn("quick_overlay", new.read_text())
+            self.assertIn("--shot-ask", new.read_text())
             self.assertEqual(old.read_text(), new.read_text())
+
+    def test_old_data_is_copied_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            program, data = Path(tmp) / "desktop", Path(tmp) / ".airbridge"
+            program.mkdir(), data.mkdir()
+            (program / "settings.json").write_text("old")
+            adopt_old_data(data, program)
+            self.assertEqual((data / "settings.json").read_text(), "old")
+            self.assertTrue((program / "settings.json").exists())
+            (data / "settings.json").write_text("new")
+            adopt_old_data(data, program)
+            self.assertEqual((data / "settings.json").read_text(), "new")
 
 
 if __name__ == "__main__":

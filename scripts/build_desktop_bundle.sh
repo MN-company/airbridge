@@ -5,8 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="AirBridge"
 BUNDLE_ID="com.mncompany.bluetoothgeminichat"
 OS_NAME="$(uname -s)"
+PYTHON="${PYTHON:-python3}"
 APP_VERSION="$(
-python3 - <<'PY'
+"$PYTHON" - <<'PY'
 import pathlib
 import re
 text = pathlib.Path("desktop/app.py").read_text(encoding="utf-8")
@@ -15,13 +16,13 @@ print(match.group(1) if match else "0.1.0")
 PY
 )"
 
-if ! command -v python3 >/dev/null 2>&1; then
+if ! command -v "$PYTHON" >/dev/null 2>&1; then
   echo "python3 non trovato"
   exit 1
 fi
 
-python3 -m pip install --upgrade pip
-python3 -m pip install -r "$ROOT_DIR/desktop/requirements.txt" pyinstaller
+"$PYTHON" -m pip install --upgrade pip
+"$PYTHON" -m pip install -r "$ROOT_DIR/desktop/requirements.txt" pyinstaller
 
 cd "$ROOT_DIR"
 rm -rf build "$ROOT_DIR/dist/$APP_NAME" "$ROOT_DIR/dist/$APP_NAME.app"
@@ -31,22 +32,24 @@ PYI_ARGS=(
   --clean
   --windowed
   --name "$APP_NAME"
-  --paths "$ROOT_DIR/desktop"
+  --paths desktop
   --collect-submodules bleak
   --collect-submodules pystray
   --collect-submodules bless
   --collect-all wasmtime
-  --add-data "$ROOT_DIR/desktop/airbridge_protocol.wasm:."
-  --add-data "$ROOT_DIR/desktop/install_macos_quick_action.py:."
-  --add-data "$ROOT_DIR/desktop/runtime_dir.py:."
-  --add-data "$ROOT_DIR/desktop/macos_quick_ask.sh:."
-  --add-data "$ROOT_DIR/desktop/macos_quick_ask.py:."
+  --collect-data customtkinter
+  --add-data "desktop/airbridge_protocol.wasm:."
 )
 if [ "$OS_NAME" = "Darwin" ]; then
-  PYI_ARGS+=(--osx-bundle-identifier "$BUNDLE_ID")
+  PYI_ARGS+=(
+    --osx-bundle-identifier "$BUNDLE_ID" --add-data "desktop/macos_quick_ask.sh:."
+    --hidden-import Vision --hidden-import ApplicationServices --collect-data tkinterdnd2
+  )
+elif [[ "$OS_NAME" == MINGW* || "$OS_NAME" == MSYS* ]]; then
+  PYI_ARGS+=(--collect-all winrt --collect-data tkinterdnd2)
 fi
-PYI_ARGS+=("$ROOT_DIR/desktop/app.py")
-python3 -m PyInstaller "${PYI_ARGS[@]}"
+PYI_ARGS+=(desktop/app.py)
+"$PYTHON" -m PyInstaller "${PYI_ARGS[@]}"
 
 if [ "$OS_NAME" = "Darwin" ] && [ -d "$ROOT_DIR/dist/$APP_NAME.app" ]; then
   echo "Build macOS pronta: $ROOT_DIR/dist/$APP_NAME.app"
@@ -73,6 +76,9 @@ elif [ "$OS_NAME" = "Linux" ] && [ -d "$ROOT_DIR/dist/$APP_NAME" ]; then
   echo "Build Linux pronta: $ROOT_DIR/dist/$APP_NAME"
   tar -C "$ROOT_DIR/dist" -czf "$ROOT_DIR/dist/$APP_NAME-linux.tar.gz" "$APP_NAME"
   echo "Tarball pronta: $ROOT_DIR/dist/$APP_NAME-linux.tar.gz"
+elif command -v powershell >/dev/null 2>&1 && [ -d "$ROOT_DIR/dist/$APP_NAME" ]; then
+  powershell -Command "Compress-Archive -Force -Path 'dist/$APP_NAME/*' -DestinationPath 'dist/$APP_NAME-windows.zip'"
+  echo "Zip pronta: $ROOT_DIR/dist/$APP_NAME-windows.zip"
 elif [ -d "$ROOT_DIR/dist/$APP_NAME" ]; then
   echo "Build desktop pronta: $ROOT_DIR/dist/$APP_NAME"
 else

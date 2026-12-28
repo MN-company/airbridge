@@ -278,8 +278,6 @@ def install(verbose: bool = False) -> Path:
     info_plist.write_text(_info_plist_xml(), encoding="utf-8")
     document_wflow.write_text(_workflow_xml(wrapper_path), encoding="utf-8")
 
-    os.chmod(script_path, 0o755)
-
     subprocess.run(["plutil", "-lint", str(info_plist)], check=False, capture_output=not verbose)
     subprocess.run(["plutil", "-lint", str(document_wflow)], check=False, capture_output=not verbose)
 
@@ -292,43 +290,21 @@ def install(verbose: bool = False) -> Path:
 def _ensure_wrapper(script_path: Path) -> Path:
     runtime_dir = ensure_runtime_dir()
     runtime_script = runtime_dir / "macos_quick_ask.sh"
-    runtime_helper = runtime_dir / "macos_quick_ask.py"
-    default_wrapper = runtime_dir / "ask_airbridge.sh"
-    shot_wrapper = runtime_dir / "ask_airbridge_shot.sh"
-    clipboard_wrapper = runtime_dir / "ask_airbridge_clipboard.sh"
-    toggle_wrapper = runtime_dir / "toggle_airbridge.sh"
-    hide_overlay_wrapper = runtime_dir / "hide_airbridge_overlay.sh"
-    helper_path = script_path.with_name("macos_quick_ask.py")
-    inbox_path = runtime_dir / "quick_inbox.jsonl"
-
-    shutil.copy2(script_path, runtime_script)
-    shutil.copy2(helper_path, runtime_helper)
+    shutil.copyfile(script_path, runtime_script)
     os.chmod(runtime_script, 0o755)
-    os.chmod(runtime_helper, 0o755)
-
-    _write_wrapper(default_wrapper, f'exec "{runtime_script}" "$@"')
-    _write_wrapper(
-        shot_wrapper,
-        f'AIRBRIDGE_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" quick_overlay "$*"',
-    )
-    _write_wrapper(
-        clipboard_wrapper,
-        f'AIRBRIDGE_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" quick_clipboard "$*"',
-    )
-    _write_wrapper(
-        toggle_wrapper,
-        f'AIRBRIDGE_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" toggle_visibility ""',
-    )
-    _write_wrapper(
-        hide_overlay_wrapper,
-        f'AIRBRIDGE_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" hide_overlay ""',
-    )
+    options = {
+        "ask_airbridge.sh": "", "ask_airbridge_shot.sh": "--shot-ask ", "ask_airbridge_clipboard.sh": "--clip-ask ",
+        "toggle_airbridge.sh": "--toggle ", "hide_airbridge_overlay.sh": "--hide-overlay ",
+    }
+    wrappers = [runtime_dir / name for name in options]
+    for wrapper, option in zip(wrappers, options.values()):
+        _write_wrapper(wrapper, f'exec "{runtime_script}" {option}"$@"')
     # Names used up to 2.0, still referenced by shortcuts people already made.
-    for wrapper in (default_wrapper, shot_wrapper, clipboard_wrapper, toggle_wrapper, hide_overlay_wrapper):
+    for wrapper in wrappers:
         old = runtime_dir / wrapper.name.replace("airbridge", "gemini_ble")
         old.unlink(missing_ok=True)
         old.symlink_to(wrapper.name)
-    return default_wrapper
+    return wrappers[0]
 
 
 def _write_wrapper(target_path: Path, command: str) -> None:

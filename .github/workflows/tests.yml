@@ -44,3 +44,48 @@ jobs:
         run: node tests/e2e/bridge.e2e.mjs
       - name: Desktop interface with a fake phone
         run: xvfb-run -a -s "-screen 0 1440x900x24" python tests/ui/desktop_ui_check.py
+
+  native:
+    name: Desktop on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      UI_SHOTS: ${{ github.workspace }}/shots
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install with the start script (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call scripts\run_desktop.bat --setup-only
+      - name: Install with the setup script (macOS)
+        if: runner.os == 'macOS'
+        run: ./scripts/setup_desktop.sh
+      - name: Find the installed Python
+        shell: bash
+        run: |
+          mkdir -p shots
+          ls desktop/.venv/Scripts/python.exe 2>/dev/null && echo "PY=desktop/.venv/Scripts/python.exe" >> "$GITHUB_ENV" || echo "PY=desktop/.venv/bin/python" >> "$GITHUB_ENV"
+      - name: Unit tests
+        shell: bash
+        run: $PY -m unittest discover -s tests -p "test_*.py" -v
+      - name: Text reading, shortcuts and focus
+        if: always()
+        shell: bash
+        run: $PY tests/system/native_check.py
+      - name: Interface with a fake phone
+        if: always()
+        shell: bash
+        run: $PY tests/ui/desktop_ui_check.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ runner.os }}
+          path: shots

@@ -7,6 +7,13 @@ pypdf==4.3.1
 customtkinter==5.2.2
 tkinterdnd2==0.4.2; platform_system != "Linux"
 pyperclip==1.9.0
-pynput==1.7.7
+pynput==1.7.7; platform_system == "Linux"
 pystray==0.19.5
 certifi>=2024.8.30
+# Reading the text of a screenshot, offline.
+pyobjc-framework-Vision>=10; platform_system == "Darwin"
+pyobjc-framework-Quartz>=10; platform_system == "Darwin"
+winrt-Windows.Media.Ocr>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Graphics.Imaging>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Globalization>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Storage.Streams>=3.1,<4; platform_system == "Windows"

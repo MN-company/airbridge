@@ -9,9 +9,11 @@ if [ ! -d "$VENV_DIR" ]; then
 fi
 
 source "$VENV_DIR/bin/activate"
-# Environments created before 2.0 miss the new components: install them once.
-if ! python -c "import bless, wasmtime, qrcode" >/dev/null 2>&1; then
-  pip install -r "$ROOT_DIR/desktop/requirements.txt"
+# After an update the list of components may have changed: install what is new.
+STAMP="$VENV_DIR/.requirements"
+if ! cmp -s "$ROOT_DIR/desktop/requirements.txt" "$STAMP"; then
+  pip install -q -r "$ROOT_DIR/desktop/requirements.txt"
+  cp "$ROOT_DIR/desktop/requirements.txt" "$STAMP"
 fi
 cd "$ROOT_DIR/desktop"
 python app.py

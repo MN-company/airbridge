@@ -62,6 +62,7 @@ RECONNECT_BASE_SECONDS = 1.5
 RECONNECT_MAX_SECONDS = 8.0
 DISCOVERY_INTERVAL_SECONDS = 8.0
 TICK_SECONDS = 0.1
+QUEUE_REPORTS_FULL = platform.system() == "Darwin"
 
 MODE_AUTO = "auto"
 MODE_ANDROID = "android"
@@ -955,13 +956,15 @@ class BleChatClient:
         if server is None:
             raise RuntimeError("modalità iPhone non attiva")
         characteristic = server.get_characteristic(HOSTED_FROM_DESKTOP_UUID)
-        for _ in range(80):
+        for _ in range(320):
             characteristic.value = bytearray(packet)
-            # CoreBluetooth returns False while its transmit queue is full.
+            # CoreBluetooth returns False while its transmit queue is full, so
+            # there the queue sets the pace. The others never say no: wait a
+            # little after each packet instead.
             if server.update_value(HOSTED_SERVICE_UUID, HOSTED_FROM_DESKTOP_UUID) is not False:
-                await asyncio.sleep(0.004)
+                await asyncio.sleep(0 if QUEUE_REPORTS_FULL else 0.004)
                 return
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.005)
         raise RuntimeError("coda delle notifiche piena")
 
     async def _issue_pairing_code(self, peer_name: str | None) -> None:
