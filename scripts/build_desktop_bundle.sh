@@ -35,7 +35,6 @@ PYI_ARGS=(
   --paths desktop
   --collect-submodules bleak
   --collect-submodules pystray
-  --collect-submodules bless
   --collect-all wasmtime
   --collect-data customtkinter
   --add-data "desktop/airbridge_protocol.wasm:."
@@ -43,10 +42,15 @@ PYI_ARGS=(
 if [ "$OS_NAME" = "Darwin" ]; then
   PYI_ARGS+=(
     --osx-bundle-identifier "$BUNDLE_ID" --add-data "desktop/macos_quick_ask.sh:."
-    --hidden-import Vision --hidden-import ApplicationServices --collect-data tkinterdnd2
+    --hidden-import Vision --collect-submodules bless --collect-data tkinterdnd2
   )
 elif [[ "$OS_NAME" == MINGW* || "$OS_NAME" == MSYS* ]]; then
   PYI_ARGS+=(--collect-all winrt --collect-data tkinterdnd2)
+elif [ "$OS_NAME" = "Linux" ]; then
+  PYI_ARGS+=(--collect-submodules bless --collect-submodules pynput)
+  # PyInstaller skips this library: its name does not start with "lib".
+  WASMTIME_LIB="$("$PYTHON" -c 'import pathlib, wasmtime; print(next(pathlib.Path(wasmtime.__file__).parent.glob("linux-*/*.so")))')"
+  PYI_ARGS+=(--add-binary "$WASMTIME_LIB:wasmtime/$(basename "$(dirname "$WASMTIME_LIB")")")
 fi
 PYI_ARGS+=(desktop/app.py)
 "$PYTHON" -m PyInstaller "${PYI_ARGS[@]}"

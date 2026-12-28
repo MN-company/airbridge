@@ -369,6 +369,9 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
         if self._tray_icon is not None or image is None:
             return
 
+        def clicked(event: dict[str, Any]) -> Any:
+            return lambda _icon, _item: self.events.put(event)  # pystray counts the arguments: no defaults
+
         def build(items: list[tuple[str, Any]]) -> Any:
             out = []
             for label, action in items:
@@ -379,7 +382,7 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
                 elif action is None:
                     out.append(pystray.MenuItem(label, None, enabled=False))
                 else:
-                    out.append(pystray.MenuItem(label, lambda _icon, _item, event=action: self.events.put(event)))
+                    out.append(pystray.MenuItem(label, clicked(action)))
             return pystray.Menu(*out)
 
         icon = self._tray_icon = pystray.Icon("airbridge", image, "AirBridge", build(self._tray_items()))
@@ -475,6 +478,8 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
         # Without a menu bar icon a hidden window could not be reopened.
         if self._menu_bar_mode_enabled and self._menu_bar_available:
             self.root.withdraw()
+            if self._is_macos and NSApplication is not None:
+                NSApplication.sharedApplication().hide_(None)  # the keyboard goes back to the previous program
         else:
             self.root.iconify()
 

@@ -1,51 +1,43 @@
-# Desktop BLE Chat Client
+# AirBridge sul computer
 
-## Avvio
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python app.py
-```
+Avvio: `../scripts/run_desktop.sh` su Mac e Linux, `..\scripts\run_desktop.bat` su Windows
+(la prima volta installa da solo quello che serve; su Windows serve Python, per esempio 3.12).
 
 ## Uso
 
-1. **Telefono Android**: `Cerca`, scegli il telefono, `Collega`. Le volte dopo si collega da solo.
-2. **iPhone**: apri in Bluefy la pagina indicata in `Impostazioni > Connessione`, tocca `Collega`
-   e scrivi il codice a 6 cifre che compare sul computer. Le volte dopo non serve il codice.
-3. Scrivi la domanda e premi `Invia`; `Ferma` interrompe la risposta.
-4. `PDF`, `Appunti`, `Schermata` aggiungono allegati, che compaiono come etichette sopra il riquadro
-   di scrittura e si tolgono con la ✕.
-5. La barra in basso mostra telefono collegato, tipo, versione del protocollo e qualità del collegamento.
-6. `Impostazioni` è divisa in schede: Connessione, Modello, Documenti, Risposta rapida, Scorciatoie, Generale.
-   Le impostazioni della 0.2.x vengono convertite da sole al primo avvio.
+1. **iPhone**: apri in Bluefy la pagina indicata nelle impostazioni, tocca `Collega` e scrivi il codice
+   a 6 cifre che compare sul computer. Le volte dopo il codice non serve.
+2. Scrivi in basso e premi Invio. `+` aggiunge schermata, immagine o PDF. `☰` apre le chat, `⋯` tutto il resto.
+3. **Risposta rapida** (`Cmd` su Mac, `Ctrl` su Windows):
+   `Shift+G` schermata, `Shift+V` appunti, `Shift+H` mostra o nasconde.
+   Mentre la risposta è visibile: `Esc` chiude, `Shift+J` spiega, `Shift+K` riprova con l'immagine,
+   `Shift+L` continua con una domanda. Anche il clic apre la spiegazione, il clic destro chiude.
+4. Android: menu `⋯` > `Telefono Android`, `Cerca`, `Collega`.
 
-## Dettagli
+## Come funziona la risposta rapida
 
-- Usa `bleak` per connessione BLE.
-- Usa `customtkinter` per l'interfaccia.
-- Il protocollo è nel nucleo Rust (`../protocol`), usato tramite `airbridge_core.py` e `airbridge_protocol.wasm`.
-- Modalità iPhone: il computer fa da periferica Bluetooth con `bless`.
-- Supporta richieste multimodali (testo + immagine) con limite immagine lato desktop.
-- Limite immagine corrente: circa 140 KB (target compressione ~56 KB).
-- Se Pillow e disponibile, il client comprime/scala automaticamente immagini grandi per invio piu rapido.
-- Supporta contesto PDF con estrazione locale (pypdf) e retrieval di chunk rilevanti per domanda.
-- Per query PDF generiche (es. "di cosa parla il PDF?") usa fallback automatico sui chunk introduttivi.
-- Supporta chat multiple con cronologia persistente (file `chat_sessions.json`).
-- Rendering markdown nelle risposte (heading, code block, link cliccabili).
-- Heartbeat ping/pong e auto-reconnect BLE per mantenere la sessione stabile.
-- Mostra stima token prima invio e warning su richieste a rischio timeout.
-- Mostra progress upload su payload BLE grandi (es. immagini).
-- Supporta streaming progressivo delle risposte anche con ricerca web.
-- Supporta Thinking Mode + Think Budget + thought trace (`includeThoughts`) nel payload API.
-- Supporta stop generazione (`cancel`) dal bottone `STOP`.
-- Supporta updater desktop (check release + download asset).
-- Fix SSL updater: fallback certificati per ambienti dove il trust store non e disponibile nel bundle.
-- Supporta quick action/shortcuts macOS via script `macos_quick_ask.sh` (vedi `QUICK_ACTION_SETUP.md`).
-- Tenta install automatica della Quick Action macOS all'avvio; bottone `Install Right-click` per reinstall.
-- Supporta hotkey globale via `pynput` su Windows/Linux; su macOS usa Apple Shortcuts.
-- Su Linux (es. Arch) l'app parte anche senza `tkinterdnd2/tkdnd`: in quel caso drag & drop viene disabilitato automaticamente e restano disponibili i pulsanti `Attach Image` / `Add PDF`.
-- Su macOS lo screenshot richiede permesso `Screen Recording` per Terminal/Python.
-- Supporta tray/menu bar con azioni rapide: show/hide, shot+ask, clipboard+ask, reconnect.
-- Su macOS la menu bar usa integrazione nativa AppKit (evita crash thread off-main).
+Il testo della schermata viene letto sul computer (Vision su Mac, riconoscimento di Windows) e parte quello,
+circa 1 KB, invece dell'immagine, circa 50 KB. Se nella schermata ci sono disegni, formule o testo incerto
+parte l'immagine. In `Impostazioni > Invia` si può mandare sempre l'immagine. I tempi di ogni risposta sono in
+`Impostazioni > Attività`. Le risposte restano nella chat `Risposte rapide`.
+
+## Dati
+
+Impostazioni e chat stanno in `~/.airbridge`. Al primo avvio della 3.0 quelle vecchie vengono copiate da questa
+cartella; gli originali restano dove sono. La chiave API non arriva mai sul computer: resta sul telefono.
+
+## Codice
+
+| File | Cosa fa |
+|---|---|
+| `app.py` | avvio, invio, eventi dal telefono, barra dei menu |
+| `main_window.py`, `settings_dialog.py`, `ui_common.py` | finestra, impostazioni, colori |
+| `quick_flow.py`, `quick_reply.py` | passi della risposta rapida, riquadro della risposta |
+| `screen_text.py`, `global_hotkeys.py` | lettura del testo, scorciatoie di sistema |
+| `ble_client.py`, `airbridge_core.py` | Bluetooth, nucleo Rust del protocollo (`../protocol`) |
+| `windows_peripheral.py` | il computer Windows come periferica per l'iPhone |
+| `settings_store.py`, `chat_sessions.py`, `runtime_dir.py` | dati |
+| `pdf_context.py`, `context_store.py` | PDF e librerie |
+
+Prove: `python -m unittest discover -s tests`, `python tests/ui/desktop_ui_check.py` e, su Mac o Windows,
+`python tests/system/native_check.py`.

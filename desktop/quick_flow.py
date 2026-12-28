@@ -44,6 +44,7 @@ class QuickFlow:
         self._quick_last: dict[str, Any] | None = None  # what "retry" and "ask" build on
         self._quick_token = 0
         self._quick_turns = 0
+        self._quick_ids: list[str] = []  # recent requests, to recognise their late answers
 
     def _on_quick_visible(self, visible: bool) -> None:
         self.hotkeys.set_context(CONTEXT_HOTKEYS if visible else {})
@@ -165,6 +166,7 @@ class QuickFlow:
                 thinking_budget=self._get_thinking_budget(),
                 include_thoughts=False,
             )
+            self._quick_ids = [*self._quick_ids[-19:], request["id"]]
         except Exception as exc:
             self._quick = None
             self.quick.notice(f"Invio non riuscito: {exc}", 8)
@@ -174,8 +176,9 @@ class QuickFlow:
     def _on_quick_message(self, message: dict[str, Any]) -> bool:
         """Handle a message from the phone. False if it belongs to the chat."""
         request = self._quick
-        if request is None or not request["id"] or message.get("messageId") != request["id"]:
-            return False
+        message_id = message.get("messageId")
+        if request is None or not request["id"] or message_id != request["id"]:
+            return message_id in self._quick_ids  # cancelled or expired: nobody wants it any more
         kind = message.get("type")
         request["touched"] = time.monotonic()
         if kind == "partial":

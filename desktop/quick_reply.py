@@ -163,12 +163,20 @@ class QuickReply:
         self._item = 0
         self._timer: str | None = None
         self._ask: tk.Toplevel | None = None
+        self._shown = False
+        # On macOS mapping a window activates the program, whatever its style.
+        # So there it is created once, at start, and then only made (in)visible.
+        self._keep = platform.system() == "Darwin"
+        if self._keep:
+            self._create()
+            self._conceal()
+            self._window.deiconify()
 
     # ── State ─────────────────────────────────────────────────────────────
 
     @property
     def visible(self) -> bool:
-        return self._window is not None
+        return self._shown
 
     def configure(self, corner: str, size: str, boxed: bool, seconds: int) -> None:
         self.corner = corner if corner in CORNERS else "bottom_left"
@@ -178,7 +186,7 @@ class QuickReply:
 
     def restyle(self) -> None:
         if self.visible:
-            self._destroy()
+            self._remove()
             self._render()
 
     def waiting(self) -> None:
@@ -214,7 +222,7 @@ class QuickReply:
     def hide(self) -> None:
         self._cancel_timer()
         was_visible = self.visible
-        self._destroy()
+        self._remove()
         if was_visible:
             self.on_visible(False)
 
@@ -240,9 +248,11 @@ class QuickReply:
     def _render(self, seconds: int | None = None) -> None:
         if self._muted:
             return
-        appeared = self._window is None
-        if appeared:
+        appeared = not self._shown
+        if self._window is None:
             self._create()
+        elif appeared:
+            self._apply_style()
         window, canvas = self._window, self._canvas
         assert window is not None and canvas is not None
         width, font_size = SIZES[self.size]
@@ -265,7 +275,9 @@ class QuickReply:
         x, y = corner_position(area, self.corner, box_width, box_height)
         window.geometry(f"{box_width}x{box_height}{x:+d}{y:+d}")
         if appeared:
-            window.deiconify()
+            self._shown = True
+            if not self._keep:
+                window.deiconify()
             self._float()
             self.on_visible(True)
         self._cancel_timer()
@@ -291,16 +303,6 @@ class QuickReply:
                 window.tk.call("::tk::unsupported::MacWindowStyle", "style", window._w, "help", "noActivates")
             except tk.TclError:
                 pass
-        if not self.boxed:
-            try:
-                if system == "Darwin":
-                    window.attributes("-transparent", True)
-                    self._see_through = "systemTransparent"
-                elif system == "Windows":
-                    self._see_through = self._colours()[1]
-                    window.attributes("-transparentcolor", self._see_through)
-            except tk.TclError:
-                self._see_through = ""
         canvas = tk.Canvas(window, borderwidth=0, highlightthickness=0, cursor="arrow")
         canvas.pack(fill=tk.BOTH, expand=True)
         self._item = canvas.create_text(0, 0, anchor="nw", justify=tk.LEFT)
@@ -320,6 +322,21 @@ class QuickReply:
             # No activation, no taskbar button, no Alt+Tab entry.
             user32.SetWindowLongW(handle, -20, style | 0x08000000 | 0x00000080)
         self._window, self._canvas = window, canvas
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        """See-through background, or a box."""
+        self._see_through = ""
+        assert self._window is not None
+        try:
+            if platform.system() == "Darwin":
+                self._window.attributes("-transparent", not self.boxed)
+                self._see_through = "" if self.boxed else "systemTransparent"
+            elif platform.system() == "Windows" and not self.boxed:
+                self._see_through = self._colours()[1]
+                self._window.attributes("-transparentcolor", self._see_through)
+        except tk.TclError:
+            pass
 
     def _float(self) -> None:
         """Keep it above the other windows, full-screen ones included."""
@@ -327,22 +344,44 @@ class QuickReply:
         if platform.system() != "Darwin":
             self._window.attributes("-topmost", True)
             return
+        self._window.attributes("-alpha", 1.0)
+        self._window.update_idletasks()
+        native = self._native()
+        if native is not None:
+            native.setLevel_(25)
+            native.setCollectionBehavior_(1 | 256)  # every space, also over full screen
+            native.setCanHide_(False)  # stays when the main window is hidden
+            native.setIgnoresMouseEvents_(False)
+            native.orderFrontRegardless()
+
+    def _native(self) -> Any:
+        """The NSWindow behind the answer (macOS)."""
         try:
             from AppKit import NSApplication
 
-            self._window.update_idletasks()
             for window in NSApplication.sharedApplication().windows():
                 if str(window.title()) == WINDOW_TITLE:
-                    window.setLevel_(25)
-                    window.setCollectionBehavior_(1 | 256)  # every space, also over full screen
-                    window.orderFrontRegardless()
+                    return window
         except Exception:
-            self._window.lift()
+            pass
+        return None
 
-    def _destroy(self) -> None:
+    def _conceal(self) -> None:
+        assert self._window is not None
+        self._window.attributes("-alpha", 0.0)
+        native = self._native()
+        if native is not None:
+            native.setIgnoresMouseEvents_(True)
+
+    def _remove(self) -> None:
+        self._shown = False
+        if self._window is None:
+            return
+        if self._keep:
+            self._conceal()
+            return
         window, self._window, self._canvas = self._window, None, None
-        if window is not None:
-            window.destroy()
+        window.destroy()
 
     def _cancel_timer(self) -> None:
         if self._timer is not None:

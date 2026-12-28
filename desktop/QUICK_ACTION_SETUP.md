@@ -3,12 +3,12 @@
 All'avvio, l'app desktop installa automaticamente la Quick Action di testo e crea questi wrapper:
 
 - `~/.airbridge/ask_airbridge.sh` -> invia testo selezionato
-- `~/.airbridge/ask_airbridge_shot.sh` -> trigger screenshot+ask overlay
-- `~/.airbridge/ask_airbridge_clipboard.sh` -> trigger clipboard+ask overlay
+- `~/.airbridge/ask_airbridge_shot.sh` -> chiede di una schermata
+- `~/.airbridge/ask_airbridge_clipboard.sh` -> chiede degli appunti
 - `~/.airbridge/toggle_airbridge.sh` -> mostra/nasconde finestra chat
 
 Tutti gli eventi rapidi passano da `~/.airbridge/quick_inbox.jsonl` (runtime condiviso, indipendente dalla cartella progetto).
-Lo script installer copia anche `macos_quick_ask.sh/.py` in `~/.airbridge`, cosi i comandi continuano a funzionare anche su Mac diversi o app spostata.
+Anche `macos_quick_ask.sh` viene copiato lì, quindi i comandi funzionano anche se sposti il programma. Non serve Python.
 
 ## Quick Action (tasto destro testo)
 
@@ -16,7 +16,7 @@ Lo script installer copia anche `macos_quick_ask.sh/.py` in `~/.airbridge`, cosi
 2. Seleziona testo in qualsiasi app.
 3. Tasto destro -> `Quick Actions` -> `Chiedi ad AirBridge`.
 
-## Apple Shortcuts (consigliato per hotkey macOS)
+## Apple Shortcuts (facoltativo: le scorciatoie sono già attive da sole)
 
 1. Apri `Shortcuts` e crea un nuovo shortcut.
 2. Aggiungi `Run Shell Script` con comando:

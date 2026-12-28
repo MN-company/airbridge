@@ -169,8 +169,10 @@ The API key is never part of any message.
 |---|---|
 | Protocol core unit and integration tests, including lossy links, 0.2.x fallback, pairing, impostor, reload (`cargo test`) | pass |
 | Real bridge page in Chromium ↔ real desktop client over a simulated lossy link, mocked AI services (`tests/e2e`) | pass |
-| Desktop interface driven by a fake phone (`tests/ui`) | pass |
-| OpenRouter and Google AI with a real key | **not run yet** (mocked only) |
-| Real Bluetooth: macOS desktop ↔ iPhone in Bluefy | **not run yet** |
-| Real Bluetooth: desktop 2.0 ↔ Android app 0.2.4 | **not run yet** (simulated only) |
+| Desktop interface driven by a fake phone (`tests/ui`) on Linux, macOS and Windows | pass |
+| Text reading, system-wide shortcuts and focus on macOS and Windows (`tests/system`) | pass, see the note |
+| Real Bluetooth: macOS desktop 2.1 ↔ iPhone in Bluefy, with a real key | works, confirmed by the user on 2026-12-28 |
+| The same with desktop 3.0 | **not run yet** |
+| Real Bluetooth: Windows desktop ↔ iPhone | **not run yet** |
+| Real Bluetooth: desktop ↔ Android app 0.2.4 | **not run yet** (simulated only) |
 | Android app speaking protocol 2 | not implemented: the Android app stays on 0.2.4 / protocol 1 |

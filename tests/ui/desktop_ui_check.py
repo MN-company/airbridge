@@ -190,6 +190,7 @@ def scenario(app, res):
     pump(app)
     assert "Nessuna risposta" in app.quick.short
     answer("result", "tardi", request_id)
+    assert "tardi" not in app.chat_log.get("1.0", "end"), "a late quick answer must not enter the open chat"
     app.quick.hide()
 
     # ── history: quick replies in their own chat, the open one untouched ──

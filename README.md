@@ -9,13 +9,12 @@
 
 **A Bluetooth Low Energy bridge that lets your computer use any AI model through your phone: DeepSeek, Claude, GPT, Gemini and more.**
 
-> **2.0** — new protocol core written in Rust ([spec](docs/protocol-v2.md)),
-> iPhone bridge without installing an app of your own
-> ([page](https://mn-company.github.io/bluetooth-gemini-chat/bridge/), needs the
-> Bluefy browser), autodiscovery, tabbed settings. The desktop 2.0 still works
-> with the Android app 0.2.x. **2.1** makes the bridge provider-neutral:
-> OpenRouter by default, Google AI and any OpenAI-compatible service as options. Real-hardware testing of 2.0 is in progress: see
-> the table at the end of the protocol spec.
+> **3.0** — the interface is now just the conversation, settings fit on one
+> page, and quick replies are meant to stay out of your way. Same shortcuts and
+> behaviour on macOS and Windows. The iPhone bridge needs no app of ours
+> ([page](https://mn-company.github.io/bluetooth-gemini-chat/bridge/), opened in
+> the Bluefy browser). What has and has not been tested on real hardware is in
+> the table at the end of the [protocol spec](docs/protocol-v2.md).
 
 AirBridge is an experimental cross-platform AI workflow. A phone
 calls the AI service, while the desktop client connects to it over Bluetooth
@@ -65,12 +64,14 @@ cross-device automation.
 
 - Python desktop app with a local chat interface
 - BLE discovery, connection management, heartbeat, and auto-reconnect
+- Quick replies: a shortcut, a small answer in a corner, details only on request
+- Text in a screenshot is read on the computer and sent instead of the picture
+  when it is enough: about 1 KB over Bluetooth instead of 50
 - Prompt, screenshot, clipboard, image, and PDF submission
 - Local PDF extraction and retrieval of relevant chunks
 - Markdown rendering and progressive response streaming
 - Multiple chats with persistent local history
-- Global shortcuts for screenshot and clipboard workflows
-- Overlay answers for quick, low-friction responses
+- System-wide shortcuts, all configurable
 - Tray/menu bar behavior on supported platforms
 - GitHub release update checks and desktop packaging scripts
 
@@ -84,10 +85,10 @@ cross-device automation.
 
 ### Android bridge
 
-The Android app (0.2.4) still supports Gemini only.
+The Android app (0.2.4) still works with Google AI only.
 
 - Kotlin Android app acting as the BLE server
-- Gemini API integration and model discovery
+- Google AI integration and model discovery
 - Foreground BLE service with wake-lock handling
 - Multi-client request queueing and response routing
 - Binary framing and chunk reassembly for larger payloads
@@ -136,10 +137,35 @@ The desktop client is cross-platform. The bridge runs on the phone.
 
 ### Desktop
 
+macOS and Linux (Python 3.10-3.13 with Tk):
+
 ```bash
-./scripts/setup_desktop.sh
 ./scripts/run_desktop.sh
 ```
+
+Windows (Python 3.10-3.13): double-click `scripts\run_desktop.bat`.
+
+Both install what they need the first time and after an update. The packaged
+app, when published, is on the
+[releases page](https://github.com/MN-company/bluetooth-gemini-chat/releases); it
+is not signed, so the system asks for confirmation the first time. Settings and
+chats live in `~/.airbridge` and are shared by the script and the app.
+
+### Quick replies
+
+| Shortcut (Cmd on macOS, Ctrl on Windows) | |
+|---|---|
+| `Cmd/Ctrl+Shift+G` | select an area of the screen and ask about it |
+| `Cmd/Ctrl+Shift+V` | ask about what is in the clipboard |
+| `Cmd/Ctrl+Shift+H` | hide the answer, or bring the last one back |
+| while an answer is visible | |
+| `Esc` | close it, and stop it if it is still being written |
+| `Cmd/Ctrl+Shift+J` | show or hide the explanation |
+| `Cmd/Ctrl+Shift+K` | ask again, sending the picture |
+| `Cmd/Ctrl+Shift+L` | write a follow-up question |
+
+The answer never takes the keyboard from the program you are using. Corner,
+size, duration and the instruction sent with each request are in the settings.
 
 ### Android
 
@@ -151,7 +177,7 @@ The desktop client is cross-platform. The bridge runs on the phone.
 ### First-time setup with Android
 
 1. Install and open the Android app.
-2. Add a Gemini API key on the Android device.
+2. Add a Google AI API key on the Android device.
 3. Grant Bluetooth permissions and disable aggressive battery optimization if
    needed.
 4. Open the desktop client.
@@ -179,7 +205,9 @@ The library-of-documents feature is Android only.
 
 ## Useful paths
 
-- Desktop app: `desktop/app.py`
+- Desktop app: `desktop/app.py`, window `desktop/main_window.py`, settings `desktop/settings_dialog.py`
+- Quick replies: `desktop/quick_flow.py` (steps), `desktop/quick_reply.py` (the small answer),
+  `desktop/screen_text.py` (text reading), `desktop/global_hotkeys.py`
 - Desktop BLE client: `desktop/ble_client.py`
 - Protocol core (Rust → WebAssembly): `protocol/`, spec in `docs/protocol-v2.md`
 - Desktop binding of the core: `desktop/airbridge_core.py`
@@ -187,7 +215,7 @@ The library-of-documents feature is Android only.
 - Rebuild the WebAssembly after changing the core: `scripts/build_protocol.sh`
 - Android BLE service:
   `android/GeminiBluetoothBridge/app/src/main/java/com/example/geminibridge/BleKeepAliveService.kt`
-- Android Gemini client:
+- Android AI client (Google AI only):
   `android/GeminiBluetoothBridge/app/src/main/java/com/example/geminibridge/GeminiApiClient.kt`
 - BLE architecture note: `docs/mesh-evaluation.md`
 
@@ -195,8 +223,7 @@ The library-of-documents feature is Android only.
 
 - API usage and billing depend on the key configured on the phone. On OpenRouter each
   web search is billed on top of the model.
-- macOS requires Bluetooth access; screenshot shortcuts may also require Screen
-  Recording and Accessibility permissions.
+- macOS asks for two permissions: Bluetooth and, for screenshots, Screen Recording.
 - Some Android vendors, especially Xiaomi, MIUI, and HyperOS devices, may need
   battery optimization disabled for stable background BLE behavior.
 - The current architecture uses single-hop BLE GATT. BLE Mesh was evaluated and
@@ -213,7 +240,7 @@ AirBridge is a working prototype close to a daily-use workflow:
 - multimodal requests
 - PDF context
 - streaming responses
-- overlay answers
+- quick replies
 - configurable shortcuts
 - cross-platform packaging
 

@@ -29,7 +29,10 @@ except Exception:  # pragma: no cover - Pillow is optional but recommended
     UnidentifiedImageError = Exception
 
 try:  # GATT server, needed only when an iPhone is the bridge
-    from bless import BlessServer, GATTAttributePermissions, GATTCharacteristicProperties
+    if platform.system() == "Windows":
+        from windows_peripheral import BlessServer, GATTAttributePermissions, GATTCharacteristicProperties
+    else:
+        from bless import BlessServer, GATTAttributePermissions, GATTCharacteristicProperties
 except Exception:  # pragma: no cover - optional dependency
     BlessServer = None
     GATTAttributePermissions = None
@@ -862,7 +865,7 @@ class BleChatClient:
                 self._emit(
                     {
                         "type": "error",
-                        "text": "Modalità iPhone non disponibile: manca la libreria 'bless' (riesegui scripts/setup_desktop.sh).",
+                        "text": "Modalità iPhone non disponibile: manca un componente. Chiudi e riapri AirBridge dallo script di avvio.",
                     }
                 )
             return
@@ -955,6 +958,9 @@ class BleChatClient:
         server = self._server
         if server is None:
             raise RuntimeError("modalità iPhone non attiva")
+        if hasattr(server, "notify"):  # Windows: it tells when there is room
+            await server.notify(HOSTED_FROM_DESKTOP_UUID, packet)
+            return
         characteristic = server.get_characteristic(HOSTED_FROM_DESKTOP_UUID)
         for _ in range(320):
             characteristic.value = bytearray(packet)

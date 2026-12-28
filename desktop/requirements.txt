@@ -1,5 +1,5 @@
 bleak>=1.1.1,<4
-bless==0.3.0
+bless==0.3.0; platform_system != "Windows"
 wasmtime>=24
 qrcode>=7.4
 Pillow==10.4.0
@@ -17,3 +17,12 @@ winrt-Windows.Media.Ocr>=3.1,<4; platform_system == "Windows"
 winrt-Windows.Graphics.Imaging>=3.1,<4; platform_system == "Windows"
 winrt-Windows.Globalization>=3.1,<4; platform_system == "Windows"
 winrt-Windows.Storage.Streams>=3.1,<4; platform_system == "Windows"
+# This computer as a Bluetooth peripheral for the iPhone. One version for all of them.
+winrt-runtime>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Devices.Bluetooth>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Devices.Bluetooth.Advertisement>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Devices.Bluetooth.GenericAttributeProfile>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Devices.Enumeration>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Devices.Radios>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Foundation>=3.1,<4; platform_system == "Windows"
+winrt-Windows.Foundation.Collections>=3.1,<4; platform_system == "Windows"
