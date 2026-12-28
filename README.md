@@ -7,7 +7,14 @@
 [![Gemini](https://img.shields.io/badge/Gemini-API-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![BLE](https://img.shields.io/badge/BLE-GATT-0052CC?style=for-the-badge&logo=bluetooth&logoColor=white)](https://www.bluetooth.com/)
 
-**A Bluetooth Low Energy bridge that lets desktop clients use Gemini through an Android device.**
+**A Bluetooth Low Energy bridge that lets desktop clients use Gemini through a phone (Android app, or iPhone via a web page).**
+
+> **2.0** — new protocol core written in Rust ([spec](docs/protocol-v2.md)),
+> iPhone bridge without installing an app of your own
+> ([page](https://mn-company.github.io/bluetooth-gemini-chat/bridge/), needs the
+> Bluefy browser), autodiscovery, tabbed settings. The desktop 2.0 still works
+> with the Android app 0.2.x. Real-hardware testing of 2.0 is in progress: see
+> the table at the end of the protocol spec.
 
 Gemini AirBridge is an experimental cross-platform AI workflow. An Android
 phone runs the Gemini API client, while one or more desktop clients connect to
@@ -139,11 +146,33 @@ The desktop client is cross-platform. The bridge server runs on Android.
 4. Open the desktop client.
 5. Scan for the Android bridge, connect, and send a prompt.
 
+### iPhone as the bridge (2.0)
+
+The iPhone needs no app of ours and can be on a different network from the
+computer: the only link is Bluetooth.
+
+1. On the iPhone install the free browser **Bluefy** (Safari has no Web
+   Bluetooth) and open
+   `https://mn-company.github.io/bluetooth-gemini-chat/bridge/`.
+2. Paste a Gemini API key in the page. It is stored only in that browser and
+   sent only to Google.
+3. On the computer start the desktop app (connection mode *Automatico* or
+   *iPhone*).
+4. In the page tap **Collega**, choose "AirBridge", and type the 6-digit code
+   the computer shows. Later connections need no code.
+
+Keep the page in the foreground while you use it. The code stops other
+devices from posing as your phone; it does not encrypt the Bluetooth traffic.
+The library-of-documents feature is Android only.
+
 ## Useful paths
 
 - Desktop app: `desktop/app.py`
 - Desktop BLE client: `desktop/ble_client.py`
-- Shared desktop protocol: `desktop/ble_protocol.py`
+- Protocol core (Rust → WebAssembly): `protocol/`, spec in `docs/protocol-v2.md`
+- Desktop binding of the core: `desktop/airbridge_core.py`
+- iPhone bridge page: `docs/bridge/`
+- Rebuild the WebAssembly after changing the core: `scripts/build_protocol.sh`
 - Android BLE service:
   `android/GeminiBluetoothBridge/app/src/main/java/com/example/geminibridge/BleKeepAliveService.kt`
 - Android Gemini client:

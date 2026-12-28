@@ -264,3 +264,18 @@ aspetto di dettaglio dell'interfaccia nel rispetto di ciò che l'app usa già
   reale può richiedere un giro di correzioni.
 - Bluefy sospende la pagina in background: il ponte iPhone funziona solo a
   schermo acceso e pagina in primo piano.
+
+## Aggiornamento dopo l'approvazione (stesso giorno)
+
+Cosa è cambiato rispetto al testo qui sopra, e perché:
+
+- **Protocollo scritto in Rust**, su richiesta. Un solo nucleo (`protocol/`), compilato in
+  WebAssembly e usato identico dal desktop e dalla pagina dell'iPhone. Sostituisce l'idea dei
+  vettori di prova condivisi tra più implementazioni: l'implementazione è una sola.
+- **Chi parla per primo**: è sempre il lato che apre il collegamento Bluetooth (il "central") a
+  mandare `hello`. Così vale la stessa regola per Android e iPhone.
+- **Ricarica della pagina**: `hello` usa sempre il numero di messaggio 0 e azzera il collegamento,
+  così il computer può restare acceso mentre la pagina viene ricaricata.
+- **App Android**: resta alla 0.2.4. Il desktop 2.0 ci parla con il protocollo vecchio, in automatico.
+  Portare il protocollo 2 su Android è rimandato: senza un telefono Android non si può provare.
+- Specifica aggiornata: `docs/protocol-v2.md`.
