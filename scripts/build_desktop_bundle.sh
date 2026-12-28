@@ -47,7 +47,8 @@ if [ "$OS_NAME" = "Darwin" ]; then
 elif [[ "$OS_NAME" == MINGW* || "$OS_NAME" == MSYS* ]]; then
   PYI_ARGS+=(--collect-all winrt --collect-data tkinterdnd2)
 elif [ "$OS_NAME" = "Linux" ]; then
-  PYI_ARGS+=(--collect-submodules bless --collect-submodules pynput)
+  PYI_ARGS+=(--collect-submodules bless --collect-submodules Xlib
+    --hidden-import pynput.keyboard._xorg --hidden-import pynput.mouse._xorg)  # chosen at run time
   # PyInstaller skips this library: its name does not start with "lib".
   WASMTIME_LIB="$("$PYTHON" -c 'import pathlib, wasmtime; print(next(pathlib.Path(wasmtime.__file__).parent.glob("linux-*/*.so")))')"
   PYI_ARGS+=(--add-binary "$WASMTIME_LIB:wasmtime/$(basename "$(dirname "$WASMTIME_LIB")")")

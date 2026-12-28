@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "desktop"))
 import screen_text  # noqa: E402
 from global_hotkeys import GlobalHotkeys  # noqa: E402
 from quick_flow import CONTEXT_HOTKEYS, DEFAULT_HOTKEYS, SHOT  # noqa: E402
-from quick_reply import QuickReply, area_is_dark, frontmost_app, work_area  # noqa: E402
+from quick_reply import QuickReply, look_behind, frontmost_app, work_area  # noqa: E402
 
 MAC = platform.system() == "Darwin"
 failures: list[str] = []
@@ -146,7 +146,7 @@ window = reply._window
 left, top, right, bottom = work_area(root)
 check("the answer is inside the usable screen", left <= window.winfo_rootx() < right and top <= window.winfo_rooty() < bottom,
       (window.winfo_rootx(), window.winfo_rooty(), work_area(root)))
-print("background dark:", area_is_dark((left, bottom - 100, left + 200, bottom)), flush=True)
+print("behind the answer (dark, busy):", look_behind((left, bottom - 100, left + 200, bottom)), flush=True)
 if os.environ.get("UI_SHOTS"):
     target = os.path.join(os.environ["UI_SHOTS"], f"native-{platform.system()}.png")
     if MAC:

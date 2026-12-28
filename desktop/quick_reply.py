@@ -22,6 +22,7 @@ CORNERS = ("bottom_left", "bottom_right", "top_left", "top_right")
 WAITING = "• • •"
 MAX_HEIGHT = 420
 SHORT_LIMIT = 220
+BUSY = 22  # spread of the greys behind the answer: text and pictures are well above, plain colours below
 WINDOW_TITLE = "airbridge-quick"
 _LABEL = re.compile(r"^(risposta|answer|short answer|risposta breve)\s*[:\-–]\s*", re.IGNORECASE)
 
@@ -100,10 +101,10 @@ def corner_position(area: tuple[int, int, int, int], corner: str, width: int, he
     return max(left, x), max(top, y)
 
 
-def area_is_dark(rect: tuple[int, int, int, int]) -> bool | None:
-    """Whether that part of the screen is dark, to pick a readable text colour."""
+def look_behind(rect: tuple[int, int, int, int]) -> tuple[bool, bool] | None:
+    """(dark, busy) for that part of the screen, to keep the answer readable."""
     try:
-        from PIL import Image, ImageGrab
+        from PIL import Image, ImageGrab, ImageStat
 
         left, top, right, bottom = rect
         if platform.system() == "Darwin":
@@ -114,10 +115,11 @@ def area_is_dark(rect: tuple[int, int, int, int]) -> bool | None:
                     check=True, capture_output=True, timeout=4,
                 )
                 with Image.open(target) as image:
-                    grey = image.convert("L").resize((1, 1))
+                    grey = image.convert("L")
         else:
-            grey = ImageGrab.grab(bbox=rect, all_screens=platform.system() == "Windows").convert("L").resize((1, 1))
-        return grey.getpixel((0, 0)) < 128
+            grey = ImageGrab.grab(bbox=rect, all_screens=platform.system() == "Windows").convert("L")
+        stat = ImageStat.Stat(grey)
+        return stat.mean[0] < 128, stat.stddev[0] > BUSY
     except Exception:
         return None
 
@@ -154,6 +156,7 @@ class QuickReply:
         self.on_visible = on_visible
         self.corner, self.size, self.boxed, self.seconds = "bottom_left", "medium", False, 20
         self.dark_background = True
+        self.busy_background = False
         self.details_open = False
         self.short, self.details = "", ""
         self._final = False
@@ -177,6 +180,11 @@ class QuickReply:
     @property
     def visible(self) -> bool:
         return self._shown
+
+    @property
+    def _box(self) -> bool:
+        """Bare text cannot be read over other text."""
+        return self.boxed or self.busy_background
 
     def configure(self, corner: str, size: str, boxed: bool, seconds: int) -> None:
         self.corner = corner if corner in CORNERS else "bottom_left"
@@ -241,7 +249,7 @@ class QuickReply:
 
     def _colours(self) -> tuple[str, str]:
         """(text, background). The background is invisible in text-only style."""
-        if self.boxed:
+        if self._box:
             return ("#f2f2f2", "#1b1b1d") if self.dark_background else ("#1b1b1d", "#f7f7f7")
         return ("#f5f5f5", "#010101") if self.dark_background else ("#161616", "#fefefe")
 
@@ -258,11 +266,11 @@ class QuickReply:
         width, font_size = SIZES[self.size]
         width = int(width * self._scale())
         colour, background = self._colours()
-        pad = 12 if self.boxed else 2
+        pad = 12 if self._box else 2
         text = self.short
         if self.details:
             text = f"{self.short}\n\n{self.details}" if self.details_open else f"{self.short}  +"
-        shown = background if self.boxed or not self._see_through else self._see_through
+        shown = background if self._box or not self._see_through else self._see_through
         for widget in (window, canvas):
             widget.configure(bg=shown)
         canvas.itemconfigure(self._item, text=text, fill=colour, width=width, font=(self._font, font_size))
@@ -330,9 +338,9 @@ class QuickReply:
         assert self._window is not None
         try:
             if platform.system() == "Darwin":
-                self._window.attributes("-transparent", not self.boxed)
-                self._see_through = "" if self.boxed else "systemTransparent"
-            elif platform.system() == "Windows" and not self.boxed:
+                self._window.attributes("-transparent", not self._box)
+                self._see_through = "" if self._box else "systemTransparent"
+            elif platform.system() == "Windows" and not self._box:
                 self._see_through = self._colours()[1]
                 self._window.attributes("-transparentcolor", self._see_through)
         except tk.TclError:

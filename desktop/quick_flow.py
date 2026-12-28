@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import screen_text
-from quick_reply import SIZES, QuickReply, area_is_dark, corner_position, work_area
+from quick_reply import SIZES, QuickReply, corner_position, look_behind, work_area
 from ui_common import MOD, PHONE_MODEL
 
 QUICK_PROMPT = (
@@ -120,10 +120,10 @@ class QuickFlow:
         x, y = corner_position(area, corner, width, 60)
 
         def prepare() -> None:
-            dark = area_is_dark((x, y, x + width, y + 60))
+            behind = look_behind((x, y, x + width, y + 60))
             found = screen_text.read_text(request["image"]) if read else None
             self.events.put(
-                {"type": "quick_ready", "token": request["token"], "dark": dark, "text": found.text if found else ""}
+                {"type": "quick_ready", "token": request["token"], "behind": behind, "text": found.text if found else ""}
             )
 
         threading.Thread(target=prepare, daemon=True).start()
@@ -132,8 +132,9 @@ class QuickFlow:
         request = self._quick
         if request is None or request["token"] != event.get("token"):
             return
-        if event.get("dark") is not None and event["dark"] != self.quick.dark_background:
-            self.quick.dark_background = bool(event["dark"])
+        behind = event.get("behind")
+        if behind and behind != (self.quick.dark_background, self.quick.busy_background):
+            self.quick.dark_background, self.quick.busy_background = behind
             self.quick.restyle()
         if event.get("text"):
             request["text"] = event["text"]

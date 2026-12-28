@@ -266,6 +266,7 @@ class _PynputBackend(_Backend):
             self._listener = keyboard.GlobalHotKeys(specs)
             self._listener.start()
             return []
-        except Exception:
+        except Exception as exc:
+            print("shortcuts not available:", exc)
             self._listener = None
             return list(bindings.values())
