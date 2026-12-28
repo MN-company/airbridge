@@ -23,7 +23,7 @@ permissions:
   contents: write
 
 env:
-  APP_NAME: BluetoothGeminiChat
+  APP_NAME: AirBridge
 
 jobs:
   desktop:
@@ -78,6 +78,7 @@ jobs:
             --collect-all wasmtime \
             --add-data "desktop/airbridge_protocol.wasm:." \
             --add-data "desktop/install_macos_quick_action.py:." \
+            --add-data "desktop/runtime_dir.py:." \
             --add-data "desktop/macos_quick_ask.sh:." \
             --add-data "desktop/macos_quick_ask.py:." \
             desktop/app.py
@@ -91,7 +92,7 @@ jobs:
             || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $APP_VERSION" "$INFO_PLIST"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VERSION" "$INFO_PLIST" >/dev/null 2>&1 \
             || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $APP_VERSION" "$INFO_PLIST"
-          /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'Gemini AirBridge uses Bluetooth to talk to the phone that runs Gemini.'" "$INFO_PLIST" >/dev/null 2>&1 || true
+          /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'AirBridge uses Bluetooth to talk to your phone, which runs the AI requests.'" "$INFO_PLIST" >/dev/null 2>&1 || true
 
       - name: Build desktop app (Windows)
         if: runner.os == 'Windows'
@@ -158,9 +159,9 @@ jobs:
         with:
           name: desktop-${{ runner.os }}
           path: |
-            dist/BluetoothGeminiChat-macos.dmg
-            dist/BluetoothGeminiChat-windows.zip
-            dist/BluetoothGeminiChat-linux.tar.gz
+            dist/AirBridge-macos.dmg
+            dist/AirBridge-windows.zip
+            dist/AirBridge-linux.tar.gz
 
       - name: Upload asset to GitHub release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release' || inputs.release_tag != ''

@@ -38,11 +38,14 @@ def sc(app, res):
     c.sink({"type":"paired","peer_id":"web-1","key":"ab"*32,"name":"iPhone di prova"})
     c.sink({"type":"pairing_closed"})
     c.sink({"type":"connected","device":"iPhone di prova","address":"","max_packet_size":180,"bridge":"iphone","protocol":2,"caps":["images","web_search","thinking","cancel","partial_delta"],"default_model":"gemini-2.5-flash"})
+    c.sink({"type":"incoming","message":{"type":"bridge_info","messageId":"bridge-info","provider":"OpenRouter","defaultModel":"~deepseek/deepseek-flash-latest","models":["~deepseek/deepseek-flash-latest","~openai/gpt-luna-latest"]}})
     c.sink({"type":"link_quality","rtt_ms":84}); pump(app)
     assert app._pairing_dialog is None
     app.selected_image_path="/tmp/schermata.png"; app.selected_pdf_paths=["/tmp/appunti.pdf"]; app._refresh_context_preview()
-    app._append_log("You","Cosa c'è in questa immagine?"); app._append_log("Gemini","Un **diagramma** del protocollo.")
+    app._append_log("You","Cosa c'è in questa immagine?"); app._append_log("Assistant","Un **diagramma** del protocollo.")
     pump(app)
+    assert app.model_combo.cget("values")==["Scelto sul telefono","~deepseek/deepseek-flash-latest","~openai/gpt-luna-latest"]
+    assert app.model_var.get()=="Scelto sul telefono" and "OpenRouter" in app.bridge_var.get()
     shot(app, "ui-3-connected.png")
     saved=json.loads((res["desk"]/"settings.json").read_text())
     assert saved["paired_bridges"]["web-1"]["name"]=="iPhone di prova" and saved["settings_version"]==2
@@ -64,7 +67,7 @@ def sc(app, res):
     assert json.loads((res["desk"]/"settings.json").read_text())["connection_mode"]=="iphone"
     c.sink({"type":"disconnected"}); pump(app)
     assert app.status_var.get()=="In attesa del telefono", app.status_var.get()
-old={"overlay_width":500,"last_connected_address":"AA:BB:CC:DD:EE:FF","auto_check_updates":False,"system_instructions":"Rispondi breve"}
+old={"overlay_width":500,"default_model":"phone-default","last_connected_address":"AA:BB:CC:DD:EE:FF","auto_check_updates":False,"system_instructions":"Rispondi breve"}
 r=harness.run(sc, settings=old)
 print("FAILED" if r["error"] else "OK desktop ui")
 sys.exit(1 if r["error"] else 0)

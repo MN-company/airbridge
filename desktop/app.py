@@ -44,6 +44,7 @@ else:
             self._dnd_ready = False
 
 
+from runtime_dir import ensure_runtime_dir
 from settings_store import SETTINGS_VERSION, SettingsStore
 from ble_client import BleChatClient, iphone_mode_available
 from chat_sessions import ChatSessionsStore
@@ -125,8 +126,9 @@ try:
 except Exception:
     certifi = None
 
-MODEL_PRESETS = [
-    "phone-default",
+PHONE_MODEL = "Scelto sul telefono"
+# The Android app 0.2.x only talks to Google and does not send its model list.
+ANDROID_MODELS = [
     "gemini-2.5-pro",
     "gemini-2.5-flash",
     "gemini-2.5-pro-preview-03-25",
@@ -312,12 +314,13 @@ CONNECTION_MODE_LABELS = (("auto", "Automatico"), ("android", "Android"), ("ipho
 ROLE_LABELS = {
     "System": "Sistema",
     "You": "Tu",
+    "Assistant": "Assistente",
     "Phone": "Telefono",
     "Error": "Errore",
     "Phone error": "Errore dal telefono",
 }
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 BRIDGE_PAGE_URL = "https://mn-company.github.io/bluetooth-gemini-chat/bridge/"
 GITHUB_REPO = "MN-company/bluetooth-gemini-chat"
 
@@ -345,7 +348,7 @@ else:
 class DesktopChatApp:
     def __init__(self) -> None:
         self.root = CTkinterDnD()
-        self.root.title("Gemini AirBridge")
+        self.root.title("AirBridge")
         self.root.geometry("1240x780")
         self.root.minsize(300, 400)
         self._dnd_enabled = False
@@ -379,8 +382,7 @@ class DesktopChatApp:
         self._streaming_thought_by_session: dict[str, str] = {}
         self._session_ids_in_view: list[str] = []
         self._last_link_state = "unknown"
-        self._runtime_bridge_dir = Path.home() / ".gemini_ble"
-        self._runtime_bridge_dir.mkdir(parents=True, exist_ok=True)
+        self._runtime_bridge_dir = ensure_runtime_dir()
         self._quick_inbox_path = self._runtime_bridge_dir / "quick_inbox.jsonl"
         self._quick_inbox_offset = 0
         self._md_link_seq = 0
@@ -446,9 +448,14 @@ class DesktopChatApp:
         self._close_to_background_on_close = bool(_saved.get("close_to_background_on_close", self._is_macos or self._is_windows))
         self._menu_bar_mode_enabled = bool(_saved.get("menu_bar_mode_enabled", self._is_macos or self._is_windows))
         self._hide_dock_icon_enabled = bool(_saved.get("hide_dock_icon_enabled", self._is_macos))
-        self._default_model = str(_saved.get("default_model", MODEL_PRESETS[0])).strip() or MODEL_PRESETS[0]
-        if self._default_model not in MODEL_PRESETS:
-            self._default_model = MODEL_PRESETS[0]
+        # Which models exist depends on the phone: the list arrives once it is linked.
+        self._default_model = str(_saved.get("default_model", "")).strip()
+        if self._default_model in ("", "phone-default"):
+            self._default_model = PHONE_MODEL
+        self._model_options = [PHONE_MODEL]
+        if self._default_model != PHONE_MODEL:
+            self._model_options.append(self._default_model)
+        self._bridge_provider = ""
         self._overlay_bg_color = self._normalize_hex_color(_saved.get("overlay_bg_color"), "#0f172a")
         self._overlay_width = self._parse_int_setting(_saved.get("overlay_width"), 460, 320, 1280)
         self._overlay_height = self._parse_int_setting(_saved.get("overlay_height"), 220, 160, 900)
@@ -565,7 +572,7 @@ class DesktopChatApp:
         self.model_combo = ctk.CTkComboBox(
             header_left,
             variable=self.model_var,
-            values=MODEL_PRESETS,
+            values=self._model_options,
             state="readonly",
             command=lambda value: self._set_active_model(value, persist=True),
             width=160
@@ -1136,10 +1143,21 @@ class DesktopChatApp:
         }
         return palettes.get(theme_key, palettes["midnight"])
 
+    def _set_model_options(self, models: list[str]) -> None:
+        """Offer the models of the linked phone; drop a choice it does not have."""
+        self._model_options = [PHONE_MODEL, *dict.fromkeys(m for m in models if m and m != PHONE_MODEL)]
+        self.model_combo.configure(values=self._model_options)
+        # The saved choice comes back when a phone that has it is linked.
+        wanted = self._default_model if self._default_model in self._model_options else PHONE_MODEL
+        self.model_var.set(wanted)
+        self._refresh_context_preview()
+        if self._menu_bar_mode_enabled:
+            self._refresh_menu_bar_icon_menu()
+
     def _set_active_model(self, model: str, persist: bool = True) -> None:
         chosen = model.strip() if isinstance(model, str) else ""
-        if chosen not in MODEL_PRESETS:
-            chosen = MODEL_PRESETS[0]
+        if chosen not in self._model_options:
+            chosen = PHONE_MODEL
         self._default_model = chosen
         if hasattr(self, "model_var"):
             self.model_var.set(chosen)
@@ -1170,7 +1188,7 @@ class DesktopChatApp:
         selected = self.model_var.get().strip() if hasattr(self, "model_var") else self._default_model
         return [
             (f"{'●' if model == selected else '○'} {model}", model)
-            for model in MODEL_PRESETS
+            for model in self._model_options
         ]
 
     def _tray_binary_option_entries(self, enabled: bool) -> list[tuple[str, bool]]:
@@ -1180,7 +1198,7 @@ class DesktopChatApp:
         ]
 
     def _open_external_url(self, url: str, use_ssl_fallback: bool = False) -> bytes:
-        request = urlrequest.Request(url, headers={"User-Agent": f"BluetoothGeminiChat/{APP_VERSION}"})
+        request = urlrequest.Request(url, headers={"User-Agent": f"AirBridge/{APP_VERSION}"})
         contexts: list[ssl.SSLContext | None] = [None]
         if use_ssl_fallback:
             contexts = [self._ssl_context_verified(), self._ssl_context_unverified()]
@@ -1552,9 +1570,9 @@ class DesktopChatApp:
     def _release_asset_for_platform(self, assets: list[dict[str, Any]]) -> dict[str, Any] | None:
         names = []
         if self._is_macos:
-            names = ["BluetoothGeminiChat-macos.dmg", "BluetoothGeminiChat-macos.zip"]
+            names = ["AirBridge-macos.dmg"]
         elif platform.system().lower().startswith("windows"):
-            names = ["BluetoothGeminiChat-windows.zip"]
+            names = ["AirBridge-windows.zip"]
         for wanted in names:
             for asset in assets:
                 if str(asset.get("name", "")) == wanted:
@@ -1562,7 +1580,7 @@ class DesktopChatApp:
         return None
 
     def _download_update_asset(self, url: str, filename: str) -> Path:
-        download_dir = Path.home() / "Downloads" / "GeminiBLEUpdates"
+        download_dir = Path.home() / "Downloads" / "AirBridgeUpdates"
         download_dir.mkdir(parents=True, exist_ok=True)
         target = download_dir / filename
         payload = self._open_external_url(url, use_ssl_fallback=True)
@@ -2066,10 +2084,10 @@ class DesktopChatApp:
         # --- Tab: Modello ---
         content = tab_model
         ctk.CTkLabel(content, text="Modello predefinito", font=("Avenir", 14, "bold")).pack(pady=(12, 4), padx=12, anchor=tk.W)
-        default_model_var = tk.StringVar(value=self._default_model)
-        ctk.CTkComboBox(content, values=MODEL_PRESETS, variable=default_model_var, state="readonly", width=260).pack(padx=12, anchor=tk.W)
+        default_model_var = tk.StringVar(value=self.model_var.get())
+        ctk.CTkComboBox(content, values=self._model_options, variable=default_model_var, state="readonly", width=340).pack(padx=12, anchor=tk.W)
         ctk.CTkLabel(
-            content, text="\"phone-default\" usa il modello scelto sul telefono.",
+            content, text="La lista arriva dal telefono collegato. \"Scelto sul telefono\" usa il modello impostato lì.",
             font=("Avenir", 11), text_color="#888888",
         ).pack(padx=12, pady=(2, 10), anchor=tk.W)
         ctk.CTkLabel(content, text="Ragionamento", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
@@ -2358,13 +2376,13 @@ class DesktopChatApp:
         url_entry.pack(anchor=tk.W, pady=4)
         ctk.CTkLabel(
             iphone_text,
-            text="3. Incolla la chiave Gemini nella pagina e tocca Collega.\n4. Scrivi il codice a 6 cifre che compare qui.",
+            text="3. Incolla la chiave API nella pagina (OpenRouter o altro) e tocca Collega.\n4. Scrivi il codice a 6 cifre che compare qui.",
             font=("Avenir", 12), justify=tk.LEFT,
         ).pack(anchor=tk.W)
         ctk.CTkLabel(
             content,
             text=(
-                "La chiave Gemini resta sul telefono. Il codice impedisce a un estraneo di fingersi "
+                "La chiave API resta sul telefono. Il codice impedisce a un estraneo di fingersi "
                 "il tuo telefono, ma i messaggi via Bluetooth non sono cifrati."
             ),
             font=("Avenir", 11), text_color="#888888", wraplength=600, justify=tk.LEFT,
@@ -2446,7 +2464,7 @@ class DesktopChatApp:
                 hover_color="#333333",
             ).pack(anchor=tk.W, padx=12, pady=(0, 12))
         ctk.CTkLabel(
-            content, text=f"Gemini AirBridge {APP_VERSION} · impostazioni versione {SETTINGS_VERSION}",
+            content, text=f"AirBridge {APP_VERSION} · impostazioni versione {SETTINGS_VERSION}",
             font=("Avenir", 11), text_color="#888888",
         ).pack(anchor=tk.W, padx=12, pady=(8, 12))
 
@@ -2535,7 +2553,7 @@ class DesktopChatApp:
                 self.client.set_mode(new_mode)
                 if not self.connected:
                     self._show_idle_status()
-            self._default_model = default_model_var.get().strip() or MODEL_PRESETS[0]
+            self._default_model = default_model_var.get().strip() or PHONE_MODEL
             self.model_var.set(self._default_model)
             self._get_thinking_budget()
             old_settings = self._load_settings()
@@ -2946,7 +2964,7 @@ class DesktopChatApp:
             self.chat_area_frame.grid(row=1, column=1, rowspan=1, columnspan=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
 
     def _set_phone_default_model(self) -> None:
-        self._set_active_model(MODEL_PRESETS[0], persist=True)
+        self._set_active_model(PHONE_MODEL, persist=True)
 
     def _ghost_button(self, parent: Any, text: str, command: Any, width: int = 90, height: int = 30) -> ctk.CTkButton:
         return ctk.CTkButton(
@@ -2979,6 +2997,14 @@ class DesktopChatApp:
                 else "Premi Cerca per trovare il telefono Android."
             )
             self._set_status_dot("off")
+
+    def _on_bridge_info(self, message: dict[str, Any]) -> None:
+        self._bridge_provider = str(message.get("provider", ""))[:40]
+        models = message.get("models")
+        self._set_model_options([str(m)[:120] for m in models[:60]] if isinstance(models, list) else [])
+        parts = ["iPhone" if self._bridge_kind == "iphone" else "Telefono", self._bridge_provider,
+                 str(message.get("defaultModel", ""))[:80], f"protocollo {self._bridge_protocol}"]
+        self.bridge_var.set(" · ".join(p for p in parts if p))
 
     def _refresh_capability_state(self) -> None:
         """Explain in the phone panel what the linked bridge can and cannot do."""
@@ -3068,9 +3094,9 @@ class DesktopChatApp:
             spacing3=8,
         )
 
-        self.chat_log._textbox.tag_configure("role_gemini", foreground="#4de68d", font=("Avenir", 10, "bold"), spacing1=10)
+        self.chat_log._textbox.tag_configure("role_assistant", foreground="#4de68d", font=("Avenir", 10, "bold"), spacing1=10)
         self.chat_log._textbox.tag_configure(
-            "msg_gemini",
+            "msg_assistant",
             foreground="#e0e0e0",
             background="#14261d",
             lmargin1=14,
@@ -3185,8 +3211,8 @@ class DesktopChatApp:
                     "System",
                     (
                         "Hotkey globali macOS non disponibili. "
-                        "Usa i wrapper in ~/.gemini_ble/ask_gemini_ble_shot.sh e "
-                        "~/.gemini_ble/hide_gemini_ble_overlay.sh."
+                        "Usa i wrapper in ~/.airbridge/ask_airbridge_shot.sh e "
+                        "~/.airbridge/hide_airbridge_overlay.sh."
                     ),
                 )
             return
@@ -3581,14 +3607,14 @@ class DesktopChatApp:
         if self._overlay_window is None or not self._overlay_window.winfo_exists():
             win = tk.Toplevel(self.root)
             win.attributes("-topmost", True)
-            win.title("Gemini Quick Reply")
+            win.title("AirBridge - Risposta rapida")
             win.bind("<Configure>", self._on_overlay_window_configure)
 
             frame = tk.Frame(win, borderwidth=0, highlightthickness=0)
             frame.pack(fill=tk.BOTH, expand=True)
             title_widget = tk.Label(
                 frame,
-                text="Gemini Quick Reply",
+                text="AirBridge - Risposta rapida",
                 anchor="w",
                 borderwidth=0,
                 highlightthickness=0,
@@ -3779,7 +3805,7 @@ class DesktopChatApp:
                     self._append_log("System", "Schermata annullata")
                 return None
             cropped = full.crop(bbox)
-            fd, path = tempfile.mkstemp(prefix="gemini-shot-", suffix=".png")
+            fd, path = tempfile.mkstemp(prefix="airbridge-shot-", suffix=".png")
             os.close(fd)
             cropped.save(path, format="PNG")
             return path
@@ -3789,7 +3815,7 @@ class DesktopChatApp:
             return None
 
     def _capture_macos_screenshot_path(self, log_errors: bool = True) -> str | None:
-        tmp = tempfile.NamedTemporaryFile(prefix="gemini-shot-", suffix=".png", delete=False)
+        tmp = tempfile.NamedTemporaryFile(prefix="airbridge-shot-", suffix=".png", delete=False)
         path = tmp.name
         tmp.close()
         mode = self._macos_screenshot_mode
@@ -3848,8 +3874,8 @@ class DesktopChatApp:
         role_key = role.strip().lower()
         if role_key == "you":
             role_tag, msg_tag = "role_you", "msg_you"
-        elif role_key == "gemini":
-            role_tag, msg_tag = "role_gemini", "msg_gemini"
+        elif role_key == "assistant":
+            role_tag, msg_tag = "role_assistant", "msg_assistant"
         elif role_key == "thought":
             role_tag, msg_tag = "role_thought", "msg_thought"
         elif role_key.startswith("phone"):
@@ -3888,7 +3914,7 @@ class DesktopChatApp:
             self.chat_log._textbox.tag_bind(btn_tag, "<Leave>", lambda _e: self.chat_log.configure(cursor="xterm"))
         else:
             self.chat_log.insert(tk.END, f"{ROLE_LABELS.get(role, role)}\n", role_tag)
-            if role_key in {"gemini", "assistant"}:
+            if role_key == "assistant":
                 self._insert_markdown_message(clean, msg_tag)
                 self.chat_log.insert(tk.END, "\n", msg_tag)
             else:
@@ -3990,7 +4016,7 @@ class DesktopChatApp:
             if role == "user":
                 self._append_log("You", text)
             elif role == "assistant":
-                self._append_log("Gemini", text)
+                self._append_log("Assistant", text)
             elif role == "thought":
                 self._append_log("Thought", text)
             elif role == "phone":
@@ -4002,7 +4028,7 @@ class DesktopChatApp:
 
         preview = self._streaming_preview_by_session.get(self.active_session_id, "").strip()
         if preview:
-            self._append_log("Gemini", f"{preview}\n▌")
+            self._append_log("Assistant", f"{preview}\n▌")
         thought_preview = self._streaming_thought_by_session.get(self.active_session_id, "").strip()
         if thought_preview and self.show_thoughts_var.get():
             self._append_log("Thought", f"{thought_preview}\n▌")
@@ -4203,8 +4229,8 @@ class DesktopChatApp:
             return False
 
         session_id = self._ensure_active_session(source)
-        selected_model = self.model_var.get().strip() if hasattr(self, "model_var") else MODEL_PRESETS[0]
-        model_override = selected_model if selected_model and selected_model != MODEL_PRESETS[0] else None
+        selected_model = self.model_var.get().strip() if hasattr(self, "model_var") else PHONE_MODEL
+        model_override = selected_model if selected_model and selected_model != PHONE_MODEL else None
         thinking_budget = self._get_thinking_budget()
         thinking_enabled = self.thinking_enabled.get()
         include_thoughts = thinking_enabled and self.show_thoughts_var.get()
@@ -4251,7 +4277,7 @@ class DesktopChatApp:
             image = ImageGrab.grabclipboard()  # type: ignore[union-attr]
             if image is None or not hasattr(image, "save"):
                 return None
-            fd, path = tempfile.mkstemp(prefix="gemini-clip-", suffix=".png")
+            fd, path = tempfile.mkstemp(prefix="airbridge-clip-", suffix=".png")
             os.close(fd)
             image.save(path, format="PNG")
             return path
@@ -4539,8 +4565,8 @@ class DesktopChatApp:
         active_container_name = self._active_container_name()
         if self._active_container_id:
             chips.append((f"Libreria: {active_container_name or 'sul telefono'}", self._deactivate_container))
-        selected_model = self.model_var.get().strip() if hasattr(self, "model_var") else MODEL_PRESETS[0]
-        if selected_model and selected_model != MODEL_PRESETS[0]:
+        selected_model = self.model_var.get().strip() if hasattr(self, "model_var") else PHONE_MODEL
+        if selected_model and selected_model != PHONE_MODEL:
             chips.append((f"Modello: {selected_model}", None))
 
         self.context_preview_var.set(", ".join(label for label, _ in chips))
@@ -4675,7 +4701,7 @@ class DesktopChatApp:
         thinking_enabled = self.thinking_enabled.get()
         include_thoughts = thinking_enabled and self.show_thoughts_var.get()
         selected_model = self.model_var.get().strip()
-        model_override = selected_model if selected_model and selected_model != 'phone-default' else None
+        model_override = selected_model if selected_model and selected_model != PHONE_MODEL else None
 
         try:
             request_id = self.client.send_prompt(
@@ -4946,6 +4972,9 @@ class DesktopChatApp:
             self._bridge_kind = str(event.get("bridge", "android"))
             self._bridge_protocol = int(event.get("protocol", 1) or 1)
             self._bridge_caps = tuple(event.get("caps") or ())
+            self._bridge_provider = ""
+            if self._bridge_kind == "android":
+                self._set_model_options(ANDROID_MODELS)
             address = str(event.get("address", "")).strip()
             if address and self._bridge_kind == "android":
                 self._last_connected_address = address
@@ -5051,6 +5080,9 @@ class DesktopChatApp:
         if event_type == "incoming":
             message = event.get("message", {})
             message_type = message.get("type")
+            if message_type == "bridge_info":
+                self._on_bridge_info(message)
+                return
             message_id = str(message.get("messageId", "")).strip()
             if not message_id and message_type in {"status", "partial", "result", "error"} and len(self._overlay_request_ids) == 1:
                 # Fallback for malformed replies missing messageId.

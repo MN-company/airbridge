@@ -33,11 +33,11 @@ python app.py
 - Supporta contesto PDF con estrazione locale (pypdf) e retrieval di chunk rilevanti per domanda.
 - Per query PDF generiche (es. "di cosa parla il PDF?") usa fallback automatico sui chunk introduttivi.
 - Supporta chat multiple con cronologia persistente (file `chat_sessions.json`).
-- Rendering markdown nelle risposte Gemini (heading, code block, link cliccabili).
+- Rendering markdown nelle risposte (heading, code block, link cliccabili).
 - Heartbeat ping/pong e auto-reconnect BLE per mantenere la sessione stabile.
 - Mostra stima token prima invio e warning su richieste a rischio timeout.
 - Mostra progress upload su payload BLE grandi (es. immagini).
-- Supporta streaming progressivo delle risposte Gemini anche con web search (fallback automatici).
+- Supporta streaming progressivo delle risposte anche con ricerca web.
 - Supporta Thinking Mode + Think Budget + thought trace (`includeThoughts`) nel payload API.
 - Supporta stop generazione (`cancel`) dal bottone `STOP`.
 - Supporta updater desktop (check release + download asset).

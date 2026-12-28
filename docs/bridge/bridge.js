@@ -1,10 +1,10 @@
 // Phone-side bridge logic, independent from the DOM and from Web Bluetooth:
-// it owns a protocol session, answers prompts through Gemini, and talks to
+// it owns a protocol session, answers prompts through the chosen AI service, and talks to
 // a "link" object that knows how to write packets.
 
-import { streamGenerate } from "./gemini.js";
+import { PROVIDERS, shortList, streamGenerate } from "./providers.js";
 
-export const APP_VERSION = "2.0.0";
+export const APP_VERSION = "2.1.0";
 export const CAPS = ["images", "web_search", "thinking", "cancel", "partial_delta"];
 const PARTIAL_MIN_CHARS = 24;
 const PARTIAL_MAX_WAIT_MS = 150;
@@ -25,7 +25,7 @@ export class BridgeController {
    * @param protocol  loaded protocol core (see protocol.js)
    * @param storage   {get(key), set(key, value)} persistent string store
    * @param ui        callbacks: onState, onLog, onNeedCode
-   * @param settings  () => ({apiKey, model, maxPacket})
+   * @param settings  () => ({provider, apiKey, model, baseUrl, models, maxPacket})
    */
   constructor({ protocol, storage, ui = {}, settings, fetchImpl, deviceName = "iPhone" }) {
     this.protocol = protocol;
@@ -40,6 +40,7 @@ export class BridgeController {
     this.pumping = false;
     this.jobs = new Map();
     this.state = "idle";
+    this.peerCaps = [];
   }
 
   get deviceId() {
@@ -111,6 +112,7 @@ export class BridgeController {
     if (this.session) this.session.close();
     this.session = null;
     this.link = null;
+    this.peerCaps = [];
     if (!silent) this._setState("disconnected");
   }
 
@@ -179,6 +181,8 @@ export class BridgeController {
         this._saveKey(event.peerId, null);
         break;
       case "ready":
+        this.peerCaps = event.peer?.caps || [];
+        this.sendInfo();
         this._setState("ready", { peer: event.peer, protocol: event.protocol, maxPacket: event.maxPacket });
         this._log(`Collegato a ${event.peer?.deviceName || "computer"} (protocollo ${event.protocol})`);
         break;
@@ -204,6 +208,19 @@ export class BridgeController {
       this._log(`Invio fallito: ${error.message}`);
     }
     this._pump();
+  }
+
+  /** Tell the computer which service and models are available here. */
+  sendInfo() {
+    if (!this.session || !this.peerCaps.includes("bridge_info")) return;
+    const { provider, model, models } = this.settings();
+    this._send({
+      type: "bridge_info",
+      messageId: "bridge-info",
+      provider: PROVIDERS[provider]?.name || "",
+      defaultModel: model || "",
+      models: shortList(models || [], model),
+    });
   }
 
   _onMessage(message, image) {
@@ -236,8 +253,8 @@ export class BridgeController {
       this._send({ type: "error", messageId: id, error: "Prompt is empty" });
       return;
     }
-    const { apiKey, model } = this.settings();
-    const chosenModel = String(request.model || "").trim() || model;
+    const settings = this.settings();
+    const chosenModel = String(request.model || "").trim() || settings.model;
     const abort = new AbortController();
     this.jobs.set(id, { abort });
     this._log(`Richiesta ${id.slice(0, 8)}${image ? " con immagine" : ""} → ${chosenModel || "?"}`);
@@ -259,8 +276,9 @@ export class BridgeController {
 
     try {
       const result = await streamGenerate({
-        apiKey,
+        settings,
         model: chosenModel,
+        info: (settings.models || []).find((m) => m.id === chosenModel),
         request,
         imageBytes: image,
         signal: abort.signal,

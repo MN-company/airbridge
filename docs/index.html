@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Gemini AirBridge - BLE AI bridge</title>
-  <meta name="description" content="Gemini AirBridge lets desktop clients use Gemini through an Android device over Bluetooth Low Energy.">
+  <title>AirBridge - any AI model, over Bluetooth</title>
+  <meta name="description" content="AirBridge lets your computer use DeepSeek, Claude, GPT, Gemini and other AI models through your phone, over Bluetooth Low Energy.">
   <style>
     :root{
       color-scheme:dark;
@@ -93,7 +93,7 @@
 <body>
   <nav>
     <div class="wrap nav-inner">
-      <a class="brand" href="#"><span class="mark">A</span>Gemini AirBridge</a>
+      <a class="brand" href="#"><span class="mark">A</span>AirBridge</a>
       <div class="nav-links">
         <a href="#features">Features</a>
         <a href="#architecture">Architecture</a>
@@ -106,9 +106,9 @@
   <header class="hero">
     <div class="wrap hero-grid">
       <div>
-        <div class="eyebrow"><span class="pulse"></span>Android-powered AI bridge</div>
-        <h1>Gemini from your desktop. Credentials on your phone.</h1>
-        <p class="lead">A cross-platform BLE workflow where macOS, Windows, and Linux clients send prompts, screenshots, clipboard content, images, PDFs, and local context to an Android device running Gemini.</p>
+        <div class="eyebrow"><span class="pulse"></span>Phone-powered AI bridge</div>
+        <h1>Any AI model on your desktop. Credentials on your phone.</h1>
+        <p class="lead">A cross-platform BLE workflow where macOS, Windows, and Linux clients send prompts, screenshots, clipboard content, images, PDFs, and local context to your phone, which calls the AI service you choose: OpenRouter by default, with DeepSeek ready to go.</p>
         <div class="actions">
           <a class="btn primary" href="https://github.com/MN-company/bluetooth-gemini-chat">View on GitHub</a>
           <a class="btn" href="bridge/">iPhone bridge</a>
@@ -116,13 +116,14 @@
         </div>
         <div class="hero-pills">
           <span class="pill">Bluetooth Low Energy</span>
-          <span class="pill">Android bridge</span>
+          <span class="pill">iPhone bridge, no app to build</span>
           <span class="pill">Python desktop</span>
-          <span class="pill">Gemini API</span>
+          <span class="pill">OpenRouter</span>
+          <span class="pill">Web search with sources</span>
           <span class="pill">Multi-client routing</span>
         </div>
       </div>
-      <div class="device-scene" aria-label="Gemini AirBridge product diagram">
+      <div class="device-scene" aria-label="AirBridge product diagram">
         <div class="desktop">
           <div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
           <div class="desk-body">
@@ -133,9 +134,9 @@
         <div class="line"></div><div class="packet"></div>
         <div class="phone">
           <div class="screen">
-            <h3>Android bridge</h3>
+            <h3>Phone bridge</h3>
             <div class="status"><span>BLE service</span><strong>live</strong></div>
-            <div class="status"><span>Gemini key</span><strong>local</strong></div>
+            <div class="status"><span>API key</span><strong>local</strong></div>
             <div class="status"><span>Clients</span><strong>3</strong></div>
             <div class="status"><span>Streaming</span><strong>on</strong></div>
           </div>
@@ -151,9 +152,10 @@
         <p>The phone owns the model connection. The desktop owns the interaction layer. BLE is the local bridge between them.</p>
       </div>
       <div class="grid">
-        <article class="card"><div class="icon">K</div><h3>API-key isolation</h3><p>Gemini credentials stay on Android instead of being copied into every desktop environment.</p></article>
+        <article class="card"><div class="icon">K</div><h3>API-key isolation</h3><p>Your API key stays on the phone instead of being copied into every desktop environment.</p></article>
+        <article class="card"><div class="icon">A</div><h3>Any provider</h3><p>From the iPhone page: OpenRouter, Google AI, or any service compatible with the OpenAI API. Switch model from the phone or the desktop.</p></article>
         <article class="card"><div class="icon">M</div><h3>Multimodal input</h3><p>Send typed prompts, screenshots, clipboard content, images, PDFs, and local context through one channel.</p></article>
-        <article class="card"><div class="icon">R</div><h3>Multi-client routing</h3><p>Several desktop clients can connect to one Android bridge and receive the correct streamed response.</p></article>
+        <article class="card"><div class="icon">R</div><h3>Multi-client routing</h3><p>Several desktop clients can connect to one Android phone and receive the correct streamed response.</p></article>
         <article class="card"><div class="icon">O</div><h3>Overlay workflow</h3><p>Global shortcuts, tray/menu bar behavior, and overlay answers keep the workflow fast and low-friction.</p></article>
         <article class="card"><div class="icon">P</div><h3>PDF context</h3><p>Local PDF extraction and chunk retrieval let the client send relevant context without a cloud backend.</p></article>
         <article class="card"><div class="icon">B</div><h3>BLE protocol</h3><p>Custom binary framing, chunking, compression, heartbeat, and reconnect logic make BLE practical for large prompts.</p></article>
@@ -165,14 +167,14 @@
     <div class="wrap">
       <div class="section-head">
         <h2>Architecture</h2>
-        <p>A small local system: desktop clients talk to Android over BLE, Android talks to Gemini, and responses stream back to the requesting client.</p>
+        <p>A small local system: desktop clients talk to the phone over BLE, the phone talks to the AI service, and responses stream back to the requesting client.</p>
       </div>
       <div class="architecture">
         <div class="node"><small>macOS / Windows / Linux</small><strong>Desktop client</strong><p>Prompt, screenshot, image, PDF, clipboard, overlay UI.</p></div>
         <div class="arrow">→</div>
         <div class="node"><small>Bluetooth Low Energy</small><strong>Custom transport</strong><p>GATT, framing, chunking, heartbeat, reconnect, routing IDs.</p></div>
         <div class="arrow">→</div>
-        <div class="node"><small>Android</small><strong>Gemini bridge</strong><p>API key storage, model discovery, streaming requests, queueing.</p></div>
+        <div class="node"><small>iPhone / Android</small><strong>AI bridge</strong><p>API key storage, model discovery, streaming requests, queueing.</p></div>
       </div>
     </div>
   </section>
@@ -184,14 +186,14 @@
         <p>A prototype that crosses product, mobile, desktop, transport protocols, and AI APIs.</p>
       </div>
       <div class="stack">
-        <span>Rust</span><span>WebAssembly</span><span>Web Bluetooth</span><span>Python</span><span>Bleak</span><span>Tkinter</span><span>pypdf</span><span>Pillow</span><span>Kotlin</span><span>Android foreground service</span><span>Coroutines</span><span>OkHttp</span><span>BLE GATT</span><span>Gemini API</span><span>GitHub Actions</span>
+        <span>Rust</span><span>WebAssembly</span><span>Web Bluetooth</span><span>Python</span><span>Bleak</span><span>Tkinter</span><span>pypdf</span><span>Pillow</span><span>Kotlin</span><span>Android foreground service</span><span>Coroutines</span><span>OkHttp</span><span>BLE GATT</span><span>OpenRouter</span><span>OpenAI-compatible APIs</span><span>Google AI</span><span>GitHub Actions</span>
       </div>
     </div>
   </section>
 
   <footer>
     <div class="wrap footer-row">
-      <span>Gemini AirBridge by Paolo Gobber</span>
+      <span>AirBridge by Paolo Gobber</span>
       <a href="https://github.com/MN-company/bluetooth-gemini-chat">github.com/MN-company/bluetooth-gemini-chat</a>
     </div>
   </footer>

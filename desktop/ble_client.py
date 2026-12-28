@@ -70,7 +70,7 @@ MODES = (MODE_AUTO, MODE_ANDROID, MODE_IPHONE)
 
 # What a 0.2.x Android bridge can do: it predates capability negotiation.
 LEGACY_CAPS = ("containers", "web_search", "thinking", "images", "cancel")
-DESKTOP_CAPS = ("nack", "crc", "gzip", "bundle", "partial_delta")
+DESKTOP_CAPS = ("nack", "crc", "gzip", "bundle", "partial_delta", "bridge_info")
 
 EventSink = Callable[[dict[str, Any]], None]
 

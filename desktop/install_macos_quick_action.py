@@ -9,9 +9,12 @@ import sys
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from runtime_dir import ensure_runtime_dir
 
-SERVICE_NAME = "Ask Gemini BLE"
-BUNDLE_ID = "com.mnbrain.automator.askgeminible"
+
+SERVICE_NAME = "Chiedi ad AirBridge"
+OLD_SERVICE_NAME = "Ask Gemini BLE"
+BUNDLE_ID = "com.mncompany.automator.askairbridge"
 
 
 def _workflow_xml(command_path: Path) -> str:
@@ -265,6 +268,8 @@ def install(verbose: bool = False) -> Path:
     services_dir = Path.home() / "Library" / "Services"
     workflow_dir = services_dir / f"{SERVICE_NAME}.workflow"
     contents_dir = workflow_dir / "Contents"
+    # Our own entry from 2.0 and earlier: replaced by the one written below.
+    shutil.rmtree(services_dir / f"{OLD_SERVICE_NAME}.workflow", ignore_errors=True)
     contents_dir.mkdir(parents=True, exist_ok=True)
 
     info_plist = contents_dir / "Info.plist"
@@ -285,15 +290,14 @@ def install(verbose: bool = False) -> Path:
 
 
 def _ensure_wrapper(script_path: Path) -> Path:
-    runtime_dir = Path.home() / ".gemini_ble"
-    runtime_dir.mkdir(parents=True, exist_ok=True)
+    runtime_dir = ensure_runtime_dir()
     runtime_script = runtime_dir / "macos_quick_ask.sh"
     runtime_helper = runtime_dir / "macos_quick_ask.py"
-    default_wrapper = runtime_dir / "ask_gemini_ble.sh"
-    shot_wrapper = runtime_dir / "ask_gemini_ble_shot.sh"
-    clipboard_wrapper = runtime_dir / "ask_gemini_ble_clipboard.sh"
-    toggle_wrapper = runtime_dir / "toggle_gemini_ble.sh"
-    hide_overlay_wrapper = runtime_dir / "hide_gemini_ble_overlay.sh"
+    default_wrapper = runtime_dir / "ask_airbridge.sh"
+    shot_wrapper = runtime_dir / "ask_airbridge_shot.sh"
+    clipboard_wrapper = runtime_dir / "ask_airbridge_clipboard.sh"
+    toggle_wrapper = runtime_dir / "toggle_airbridge.sh"
+    hide_overlay_wrapper = runtime_dir / "hide_airbridge_overlay.sh"
     helper_path = script_path.with_name("macos_quick_ask.py")
     inbox_path = runtime_dir / "quick_inbox.jsonl"
 
@@ -305,20 +309,25 @@ def _ensure_wrapper(script_path: Path) -> Path:
     _write_wrapper(default_wrapper, f'exec "{runtime_script}" "$@"')
     _write_wrapper(
         shot_wrapper,
-        f'GEMINI_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" quick_overlay "$*"',
+        f'AIRBRIDGE_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" quick_overlay "$*"',
     )
     _write_wrapper(
         clipboard_wrapper,
-        f'GEMINI_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" quick_clipboard "$*"',
+        f'AIRBRIDGE_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" quick_clipboard "$*"',
     )
     _write_wrapper(
         toggle_wrapper,
-        f'GEMINI_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" toggle_visibility ""',
+        f'AIRBRIDGE_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" toggle_visibility ""',
     )
     _write_wrapper(
         hide_overlay_wrapper,
-        f'GEMINI_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" hide_overlay ""',
+        f'AIRBRIDGE_INPUT_TEXT="" exec python3 "{runtime_helper}" "{inbox_path}" hide_overlay ""',
     )
+    # Names used up to 2.0, still referenced by shortcuts people already made.
+    for wrapper in (default_wrapper, shot_wrapper, clipboard_wrapper, toggle_wrapper, hide_overlay_wrapper):
+        old = runtime_dir / wrapper.name.replace("airbridge", "gemini_ble")
+        old.unlink(missing_ok=True)
+        old.symlink_to(wrapper.name)
     return default_wrapper
 
 
@@ -333,7 +342,7 @@ def _write_wrapper(target_path: Path, command: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Install Ask Gemini BLE Quick Action on macOS")
+    parser = argparse.ArgumentParser(description="Install the AirBridge Quick Action on macOS")
     parser.add_argument("--quiet", action="store_true", help="Suppress console output")
     args = parser.parse_args()
 

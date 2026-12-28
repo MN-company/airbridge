@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-RUNTIME_DIR="$HOME/.gemini_ble"
+RUNTIME_DIR="$HOME/.airbridge"
 mkdir -p "$RUNTIME_DIR"
 INBOX_FILE="$RUNTIME_DIR/quick_inbox.jsonl"
 HELPER_PY="$SCRIPT_DIR/macos_quick_ask.py"
@@ -46,4 +46,4 @@ if [ "$MODE" = "quick_send" ]; then
 fi
 
 # Pass values via env var + args to avoid pipe+heredoc stdin conflict.
-GEMINI_INPUT_TEXT="$INPUT_TEXT" python3 "$HELPER_PY" "$INBOX_FILE" "$MODE" "$OVERLAY_PROMPT"
+AIRBRIDGE_INPUT_TEXT="$INPUT_TEXT" python3 "$HELPER_PY" "$INBOX_FILE" "$MODE" "$OVERLAY_PROMPT"

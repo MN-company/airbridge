@@ -2,7 +2,7 @@
 
 import { loadProtocol } from "./protocol.js";
 import { BridgeController } from "./bridge.js";
-import { listModels } from "./gemini.js";
+import { DEFAULT_PROVIDER, PROVIDERS, listModels, pickModel } from "./providers.js";
 
 // Desktop-hosted link ("topology B"): the computer is the GATT peripheral.
 const SERVICE_UUID = "8e7f1f10-6c7a-4a89-b2e8-4e20f4f31c11";
@@ -169,26 +169,99 @@ function disconnect() {
   showState("idle");
 }
 
+// 2.0 stored one Gemini key: keep it under its provider.
+function migrateStorage() {
+  const oldKey = storage.get("apiKey");
+  if (oldKey !== null) {
+    if (oldKey && !storage.get("apiKey.google")) storage.set("apiKey.google", oldKey);
+    if (storage.get("model") && !storage.get("model.google")) storage.set("model.google", storage.get("model"));
+    localStorage.removeItem("airbridge.apiKey");
+    localStorage.removeItem("airbridge.model");
+  }
+}
+
+let models = [];
+let loadId = 0;
+
+function currentSettings() {
+  const saved = storage.get("provider");
+  const provider = PROVIDERS[saved] ? saved : DEFAULT_PROVIDER;
+  return {
+    provider,
+    apiKey: (storage.get(`apiKey.${provider}`) || "").trim(),
+    model: storage.get(`model.${provider}`) || PROVIDERS[provider].defaultModel,
+    baseUrl: storage.get("baseUrl") || "",
+    models,
+    maxPacket: MAX_PACKET,
+  };
+}
+
+function fillModels(selected) {
+  const select = $("model");
+  const option = (id) => new Option(id, id, false, id === selected);
+  const group = (label, items) => {
+    const node = document.createElement("optgroup");
+    node.label = label;
+    node.append(...items.map((m) => option(m.id)));
+    return node;
+  };
+  const featured = models.filter((m) => m.featured);
+  if (featured.length) {
+    select.replaceChildren(group("Sempre l'ultima versione", featured), group("Tutti", models.filter((m) => !m.featured)));
+  } else if (models.length) {
+    select.replaceChildren(...models.map((m) => option(m.id)));
+  } else {
+    select.replaceChildren(new Option(selected || "Salva per caricare i modelli", selected || ""));
+  }
+}
+
+function showProvider() {
+  const settings = currentSettings();
+  const provider = PROVIDERS[settings.provider];
+  $("provider").value = settings.provider;
+  $("provider-info").textContent = provider.note;
+  $("api-key").value = settings.apiKey;
+  $("base-url").value = settings.baseUrl;
+  $("base-url-row").hidden = settings.provider !== "custom";
+  $("key-link").hidden = !provider.keyUrl;
+  if (provider.keyUrl) $("key-link").href = provider.keyUrl;
+  models = [];
+  fillModels(settings.model);
+}
+
 async function refreshModels() {
-  const apiKey = $("api-key").value.trim();
-  storage.set("apiKey", apiKey);
-  const note = $("gemini-note");
-  if (!apiKey) {
+  const id = ++loadId;
+  const settings = currentSettings();
+  const provider = PROVIDERS[settings.provider];
+  const note = $("provider-note");
+  if (provider.needsKey && !settings.apiKey && !provider.publicModels) {
     note.textContent = "Inserisci la chiave per caricare i modelli.";
     return;
   }
   note.textContent = "Carico i modelli…";
   try {
-    const models = await listModels({ apiKey });
-    const saved = storage.get("model") || "";
-    const preferred = models.includes(saved) ? saved : models.find((m) => m.includes("flash")) || models[0] || "";
-    const select = $("model");
-    select.replaceChildren(...models.map((m) => new Option(m, m, false, m === preferred)));
-    storage.set("model", preferred);
-    note.textContent = models.length ? `${models.length} modelli disponibili.` : "Nessun modello disponibile per questa chiave.";
+    const loaded = await listModels({ settings });
+    if (id !== loadId) return; // the user switched service meanwhile
+    models = loaded;
+    const chosen = pickModel(settings.provider, models, storage.get(`model.${settings.provider}`));
+    fillModels(chosen);
+    storage.set(`model.${settings.provider}`, chosen);
+    note.textContent = !models.length
+      ? "Nessun modello disponibile per questa chiave."
+      : provider.needsKey && !settings.apiKey
+        ? "Manca la chiave: incollala e tocca Salva."
+        : `Tutto pronto: ${models.length} modelli disponibili.`;
+    controller?.sendInfo();
   } catch (error) {
-    note.textContent = `Modelli non caricati: ${error.message}`;
+    if (id === loadId) note.textContent = `Modelli non caricati: ${error.message}`;
   }
+}
+
+function saveProvider() {
+  const { provider } = currentSettings();
+  storage.set(`apiKey.${provider}`, $("api-key").value.trim());
+  if (provider === "custom") storage.set("baseUrl", $("base-url").value.trim());
+  refreshModels();
 }
 
 async function main() {
@@ -196,27 +269,32 @@ async function main() {
     $("unsupported").hidden = false;
     $("connect").disabled = true;
   }
-  $("api-key").value = storage.get("apiKey") || "";
-  const savedModel = storage.get("model");
-  if (savedModel) $("model").replaceChildren(new Option(savedModel, savedModel, true, true));
+  migrateStorage();
+  $("provider").replaceChildren(...Object.entries(PROVIDERS).map(([id, p]) => new Option(p.name, id)));
+  showProvider();
 
   const protocol = await loadProtocol(new URL("./airbridge_protocol.wasm", import.meta.url));
   controller = new BridgeController({
     protocol,
     storage,
     deviceName: /iPhone|iPad/.test(navigator.userAgent) ? "iPhone" : "Browser",
-    settings: () => ({
-      apiKey: (storage.get("apiKey") || "").trim(),
-      model: storage.get("model") || "",
-      maxPacket: MAX_PACKET,
-    }),
+    settings: currentSettings,
     ui: { onState: showState, onLog: log },
   });
 
   $("connect").addEventListener("click", connect);
   $("disconnect").addEventListener("click", disconnect);
-  $("save").addEventListener("click", refreshModels);
-  $("model").addEventListener("change", () => storage.set("model", $("model").value));
+  $("save").addEventListener("click", saveProvider);
+  $("provider").addEventListener("change", () => {
+    storage.set("provider", $("provider").value);
+    showProvider();
+    refreshModels();
+    controller.sendInfo();
+  });
+  $("model").addEventListener("change", () => {
+    storage.set(`model.${currentSettings().provider}`, $("model").value);
+    controller.sendInfo();
+  });
   $("code-form").addEventListener("submit", (event) => {
     event.preventDefault();
     controller.submitCode($("code").value);
@@ -228,7 +306,7 @@ async function main() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && wantConnected) keepAwake();
   });
-  if (storage.get("apiKey")) refreshModels();
+  refreshModels();
 }
 
 main().catch((error) => {

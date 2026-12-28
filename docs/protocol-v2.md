@@ -1,7 +1,7 @@
 # AirBridge Protocol 2
 
 Wire format and behaviour of the link between a **bridge** (the phone: owns the
-Gemini API key and calls Gemini) and a **client** (the desktop). The reference
+API key and calls the AI service) and a **client** (the desktop). The reference
 implementation is the Rust crate in [`/protocol`](../protocol), compiled to
 WebAssembly and used unchanged by the desktop app (`desktop/airbridge_core.py`)
 and by the iPhone bridge page (`docs/bridge/protocol.js`).
@@ -152,13 +152,25 @@ Unchanged from 0.2.x (`prompt`, `partial`, `result`, `error`, `status`,
 and the client rebuilds the text. Ordered, loss-free delivery (§4) makes this
 safe.
 
+A client that announces the capability `bridge_info` receives, when the link
+becomes ready and whenever the settings on the phone change:
+
+```json
+{"type": "bridge_info", "messageId": "bridge-info", "provider": "OpenRouter",
+ "defaultModel": "~deepseek/deepseek-flash-latest", "models": ["…"]}
+```
+
+`models` is a short list (about 40) of identifiers valid in `prompt.model`.
+The API key is never part of any message.
+
 ## 9. What is verified
 
 | Check | Result |
 |---|---|
 | Protocol core unit and integration tests, including lossy links, 0.2.x fallback, pairing, impostor, reload (`cargo test`) | pass |
-| Real bridge page in Chromium ↔ real desktop client over a simulated lossy link, mocked Gemini (`tests/e2e`) | pass |
+| Real bridge page in Chromium ↔ real desktop client over a simulated lossy link, mocked AI services (`tests/e2e`) | pass |
 | Desktop interface driven by a fake phone (`tests/ui`) | pass |
+| OpenRouter and Google AI with a real key | **not run yet** (mocked only) |
 | Real Bluetooth: macOS desktop ↔ iPhone in Bluefy | **not run yet** |
 | Real Bluetooth: desktop 2.0 ↔ Android app 0.2.4 | **not run yet** (simulated only) |
 | Android app speaking protocol 2 | not implemented: the Android app stays on 0.2.4 / protocol 1 |

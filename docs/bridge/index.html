@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>AirBridge - ponte iPhone</title>
-  <meta name="description" content="Ponte Gemini AirBridge per iPhone: il telefono risponde alle richieste del computer via Bluetooth.">
+  <meta name="description" content="Ponte AirBridge per iPhone: il telefono risponde alle richieste del computer via Bluetooth.">
   <meta name="theme-color" content="#060914">
   <style>
     :root{
@@ -40,6 +40,7 @@
     .warn{border-color:rgba(255,204,102,.5);background:rgba(255,204,102,.07)}
     .warn p{color:var(--text)}
     #log{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+    a{color:var(--blue)}
     [hidden]{display:none!important}
   </style>
 </head>
@@ -76,16 +77,23 @@
     </section>
 
     <section class="card">
-      <h2>Gemini</h2>
-      <label for="api-key">Chiave API Gemini</label>
-      <input id="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Incolla la chiave">
-      <p class="note">Resta salvata solo in questo browser. Non viene mai inviata al computer.</p>
-      <label for="model">Modello predefinito</label>
-      <select id="model"><option value="">Inserisci la chiave per caricare i modelli</option></select>
-      <div class="row">
-        <button id="save" type="button">Salva e carica modelli</button>
+      <h2>Intelligenza artificiale</h2>
+      <label for="provider">Servizio</label>
+      <select id="provider"></select>
+      <p class="note" id="provider-info"></p>
+      <div id="base-url-row" hidden>
+        <label for="base-url">Indirizzo del servizio</label>
+        <input id="base-url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://esempio.com/v1">
       </div>
-      <p class="note" id="gemini-note" role="status"></p>
+      <label for="api-key">Chiave API</label>
+      <input id="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Incolla la chiave">
+      <p class="note">Resta salvata solo in questo browser e va solo al servizio scelto, mai al computer. <a id="key-link" target="_blank" rel="noopener">Crea una chiave</a></p>
+      <label for="model">Modello</label>
+      <select id="model"></select>
+      <div class="row">
+        <button id="save" type="button">Salva</button>
+      </div>
+      <p class="note" id="provider-note" role="status"></p>
     </section>
 
     <section class="card">

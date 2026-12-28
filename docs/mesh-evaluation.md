@@ -3,7 +3,7 @@
 Date: 2026-03-02
 
 ## Goal
-Improve latency and signal stability when multiple desktop clients are connected to one Android phone acting as Gemini proxy.
+Improve latency and signal stability when multiple desktop clients are connected to one Android phone acting as AI proxy.
 
 ## Mesh feasibility in this project
 - Not recommended for this architecture.

@@ -1,6 +1,6 @@
 // End-to-end test of the iPhone bridge: the real page in Chromium on one
 // side, the real desktop client on the other, joined by a fake Bluetooth
-// link that can lose packets. Gemini is mocked. Run: node tests/e2e/bridge.e2e.mjs
+// link that can lose packets. AI services are mocked. Run: node tests/e2e/bridge.e2e.mjs
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -81,11 +81,11 @@ function waitDesktop(predicate, what, timeout = 15000) {
 const ev = (type, extra = () => true) => (m) => m.op === "event" && m.event.type === type && extra(m.event);
 const incoming = (id, type) => ev("incoming", (e) => e.message.messageId === id && e.message.type === type);
 
-// ── Browser with a fake Web Bluetooth and a fake Gemini ────────────────
+// ── Browser with a fake Web Bluetooth and fake AI services ────────────────
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
-const geminiCalls = [];
-let geminiMode = "ok";
+const calls = [];
+let aiMode = "ok";
 await context.route("https://generativelanguage.googleapis.com/**", async (route) => {
   const request = route.request();
   const url = new URL(request.url());
@@ -103,16 +103,51 @@ await context.route("https://generativelanguage.googleapis.com/**", async (route
     });
   }
   const body = request.postDataJSON();
-  geminiCalls.push({ url: url.pathname, body });
-  if (geminiMode === "error") {
+  calls.push({ url: url.pathname, body });
+  if (aiMode === "error") {
     return route.fulfill({ status: 429, json: { error: { message: "Quota exceeded" } } });
   }
-  if (geminiMode === "slow") await new Promise((r) => setTimeout(r, 4000));
+  if (aiMode === "slow") await new Promise((r) => setTimeout(r, 4000));
   const chunk = (parts) => `data: ${JSON.stringify({ candidates: [{ content: { parts } }] })}\n\n`;
   const answer = "La risposta è **quarantadue**. ".repeat(30);
   const pieces = answer.match(/.{1,40}/gs);
   const sse = chunk([{ text: "Sto ragionando…", thought: true }]) + pieces.map((p) => chunk([{ text: p }])).join("");
   return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse });
+});
+
+const DEEPSEEK = "~deepseek/deepseek-flash-latest";
+await context.route("https://openrouter.ai/**", async (route) => {
+  const request = route.request();
+  const url = new URL(request.url());
+  const auth = request.headers()["authorization"];
+  assert.ok(!request.url().includes("OR-KEY"), "the API key must not travel in the URL");
+  if (url.pathname === "/api/v1/key") {
+    return auth === "Bearer OR-KEY" ? route.fulfill({ json: { data: {} } }) : route.fulfill({ status: 401, json: { error: { message: "User not found" } } });
+  }
+  if (url.pathname === "/api/v1/models") {
+    const model = (id, input, reasoning) => ({ id, architecture: { input_modalities: input, output_modalities: ["text"] }, reasoning });
+    return route.fulfill({ json: { data: [
+      model("vendor/text-only", ["text"]),
+      model("google/gemini-x", ["text", "image"], { mandatory: true }),
+      model(DEEPSEEK, ["text", "image"], { mandatory: false, supported_efforts: ["max", "high", "low", "none"] }),
+      model(`${DEEPSEEK}:tee`, ["text"]),
+      { id: "vendor/painter", architecture: { input_modalities: ["text"], output_modalities: ["image"] } },
+    ] } });
+  }
+  assert.equal(url.pathname, "/api/v1/chat/completions");
+  assert.equal(auth, "Bearer OR-KEY");
+  calls.push({ url: url.pathname, body: request.postDataJSON() });
+  const chunk = (delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
+  const body = aiMode === "midstream"
+    ? chunk({ content: "Inizio" }) + `data: ${JSON.stringify({ error: { code: 502, message: "Provider disconnected" } })}\n\n`
+    : ": OPENROUTER PROCESSING\n\n" + chunk({ reasoning: "Ci penso. " }) + chunk({ content: "Ciao " }) + chunk({ content: "da DeepSeek" }) +
+      chunk({ annotations: [{ type: "url_citation", url_citation: { url: "https://example.com/a", title: "Esempio" } }] }) + "data: [DONE]\n\n";
+  return route.fulfill({ status: 200, contentType: "text/event-stream", body });
+});
+await context.route("https://ai.example.test/**", async (route) => {
+  if (route.request().method() === "GET") return route.fulfill({ json: { data: [{ id: "local-model" }] } });
+  calls.push({ url: route.request().url(), body: route.request().postDataJSON() });
+  return route.fulfill({ status: 200, contentType: "text/event-stream", body: `data: ${JSON.stringify({ choices: [{ delta: { content: "Locale" } }] })}\n\n` });
 });
 
 await context.exposeFunction("__bleWrite", (hex) => {
@@ -187,6 +222,20 @@ try {
   // 1. First run: key, models, pairing with the 6-digit code.
   await openPage();
   await shot("bridge-1-idle.png");
+  // OpenRouter with DeepSeek is the default, before any key is typed.
+  assert.equal(await page.inputValue("#provider"), "openrouter");
+  await page.waitForFunction((id) => document.getElementById("model").value === id && /Manca la chiave/.test(document.getElementById("provider-note").textContent), DEEPSEEK);
+  assert.deepEqual(await page.locator("#model option").allTextContents(), [DEEPSEEK, "google/gemini-x", "vendor/text-only", `${DEEPSEEK}:tee`].sort((a, b) => (b === DEEPSEEK) - (a === DEEPSEEK) || a.localeCompare(b)));
+  await page.fill("#api-key", "WRONG");
+  await page.click("#save");
+  await page.waitForFunction(() => /401.*User not found/.test(document.getElementById("provider-note").textContent));
+  await page.fill("#api-key", "OR-KEY");
+  await page.click("#save");
+  await page.waitForFunction(() => /Tutto pronto/.test(document.getElementById("provider-note").textContent));
+
+  // First the Google service, used by the transport checks below.
+  await page.selectOption("#provider", "google");
+  assert.equal(await page.inputValue("#api-key"), "", "each service has its own key");
   await page.fill("#api-key", "TEST-KEY");
   await page.click("#save");
   await page.waitForFunction(() => document.getElementById("model").value === "gemini-test-flash");
@@ -236,7 +285,7 @@ try {
   }
   assert.ok(result1.event.message.text.startsWith(answerPartials.at(-1).text));
   assert.ok(link.dropped > 5, `the link should have lost packets (lost ${link.dropped})`);
-  const call = geminiCalls.at(-1);
+  const call = calls.at(-1);
   assert.equal(call.url, "/v1beta/models/gemini-test-flash:streamGenerateContent");
   const parts = call.body.contents[0].parts;
   assert.match(parts[0].text, /QUESTION:\nCosa vedi\?/);
@@ -248,21 +297,21 @@ try {
   link.dropToPage = link.dropToDesktop = () => false;
 
   // 3. Model override from the desktop, Gemini error reported back.
-  geminiMode = "error";
+  aiMode = "error";
   toPeer({ op: "prompt", tag: "err", prompt: "Altro", model: "gemini-test-pro" });
   const req2 = await waitDesktop((m) => m.op === "request" && m.tag === "err", "request id");
   const error2 = await waitDesktop(incoming(req2.id, "error"), "error");
   assert.match(error2.event.message.error, /429.*Quota exceeded/);
-  assert.equal(geminiCalls.at(-1).url, "/v1beta/models/gemini-test-pro:streamGenerateContent");
+  assert.equal(calls.at(-1).url, "/v1beta/models/gemini-test-pro:streamGenerateContent");
 
   // 4. Cancel a running request.
-  geminiMode = "slow";
+  aiMode = "slow";
   toPeer({ op: "prompt", tag: "slow", prompt: "Lenta" });
   const req3 = await waitDesktop((m) => m.op === "request" && m.tag === "slow", "request id");
   await waitDesktop(incoming(req3.id, "status"), "processing status");
   toPeer({ op: "cancel", id: req3.id });
   await waitDesktop(ev("incoming", (e) => e.message.messageId === req3.id && e.message.state === "canceled"), "canceled");
-  geminiMode = "ok";
+  aiMode = "ok";
 
   // 5. Containers are not offered by this bridge: refused on the desktop.
   toPeer({ op: "containers" });
@@ -281,6 +330,60 @@ try {
   toPeer({ op: "prompt", tag: "after", prompt: "Ancora" });
   const req4 = await waitDesktop((m) => m.op === "request" && m.tag === "after", "request id");
   await waitDesktop(incoming(req4.id, "result"), "result after reconnect");
+
+  // 6b. Switch to OpenRouter while linked: the desktop learns the new models.
+  const ask = async (tag, extra) => {
+    toPeer({ op: "prompt", tag, prompt: "Novità?", ...extra });
+    return (await waitDesktop((m) => m.op === "request" && m.tag === tag, "request id")).id;
+  };
+  await page.selectOption("#provider", "openrouter");
+  assert.equal(await page.inputValue("#api-key"), "OR-KEY");
+  const info = await waitDesktop(ev("incoming", (e) => e.message.type === "bridge_info" && e.message.provider === "OpenRouter" && e.message.models.length === 1), "bridge info");
+  assert.deepEqual(info.event.message.models, [DEEPSEEK]);
+  assert.ok(!JSON.stringify(desktopEvents).includes("OR-KEY"), "the key must never reach the computer");
+  await shot("bridge-4-openrouter.png");
+
+  const or1 = await ask("or1", { image: true, thinking: true, web: true });
+  const orResult = (await waitDesktop(incoming(or1, "result"), "openrouter result")).event.message;
+  assert.equal(orResult.text, "Ciao da DeepSeek\n\nFonti:\n- [Esempio](https://example.com/a)");
+  assert.equal(orResult.thought.trim(), "Ci penso.");
+  const sent = calls.at(-1).body;
+  assert.equal(sent.model, DEEPSEEK);
+  assert.match(sent.messages[0].content[1].image_url.url, /^data:image\/[a-z]+;base64,.{1000}/);
+  assert.deepEqual(sent.tools, [{ type: "openrouter:web_search", parameters: { engine: "auto", max_results: 5, max_total_results: 15 } }]);
+  assert.notEqual(sent.reasoning.effort, "none");
+  assert.equal(sent.reasoning.exclude, false);
+
+  const or2 = await ask("or2", { model: "google/gemini-x", web: true });
+  await waitDesktop(incoming(or2, "result"), "google model through openrouter");
+  assert.equal(calls.at(-1).body.tools[0].parameters.engine, "native", "Google models search on Google");
+  assert.deepEqual(calls.at(-1).body.reasoning, { exclude: true }, "mandatory reasoning is not switched off");
+
+  const or3 = await ask("or3", {});
+  await waitDesktop(incoming(or3, "result"), "plain result");
+  assert.deepEqual(calls.at(-1).body.reasoning, { effort: "none" });
+  assert.equal(calls.at(-1).body.tools, undefined);
+
+  const or4 = await ask("or4", { model: "vendor/text-only", image: true });
+  assert.match((await waitDesktop(incoming(or4, "error"), "image refused")).event.message.error, /non legge le immagini/);
+  aiMode = "midstream";
+  const or5 = await ask("or5", {});
+  assert.match((await waitDesktop(incoming(or5, "error"), "midstream error")).event.message.error, /Provider disconnected/);
+  aiMode = "ok";
+
+  // 6c. Any OpenAI-compatible service; plain http is refused.
+  await page.selectOption("#provider", "custom");
+  await page.fill("#base-url", "http://ai.example.test/v1");
+  await page.click("#save");
+  await page.waitForFunction(() => /https/.test(document.getElementById("provider-note").textContent));
+  await page.fill("#base-url", "https://ai.example.test/v1/");
+  await page.click("#save");
+  await page.waitForFunction(() => document.getElementById("model").value === "local-model");
+  const c1 = await ask("c1", {});
+  assert.equal((await waitDesktop(incoming(c1, "result"), "custom result")).event.message.text, "Locale");
+  assert.equal(calls.at(-1).url, "https://ai.example.test/v1/chat/completions");
+  const c2 = await ask("c2", { web: true });
+  assert.match((await waitDesktop(incoming(c2, "error"), "no web search")).event.message.error, /ricerca web/);
 
   // 7. Bluetooth drop: the page reconnects on its own.
   const mark = desktopEvents.length;
@@ -302,7 +405,7 @@ try {
   const leaked = await page.evaluate(() => document.getElementById("log").textContent.includes("Richiesta"));
   assert.equal(leaked, false);
 
-  assert.deepEqual(pageErrors.filter((e) => !/429/.test(e)), []);
+  assert.deepEqual(pageErrors.filter((e) => !/401|429/.test(e)), []);
   console.log(`OK bridge e2e - packets desktop->page ${link.toPage}, page->desktop ${link.toDesktop}, lost on purpose ${link.dropped}`);
 } catch (error) {
   failed = error;

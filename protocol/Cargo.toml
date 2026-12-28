@@ -2,7 +2,7 @@
 name = "airbridge-protocol"
 version = "2.0.0"
 edition = "2021"
-description = "AirBridge Protocol 2: sans-IO framing, reliability, handshake and pairing for the Gemini AirBridge BLE link"
+description = "AirBridge Protocol 2: sans-IO framing, reliability, handshake and pairing for the AirBridge BLE link"
 license = "MIT"
 
 [lib]
