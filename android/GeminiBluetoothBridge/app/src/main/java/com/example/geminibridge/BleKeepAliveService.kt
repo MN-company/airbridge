@@ -141,6 +141,20 @@ class BleKeepAliveService : Service() {
             onPromptJson = { rawJson, sourceAddress -> handleIncomingJson(rawJson, sourceAddress) },
             onLog = { appendLog(it) },
             onBridgeStatus = { status -> updateBridgeStatus(status) },
+            identity = {
+                BridgeIdentity(
+                    deviceId = settingsRepository.getDeviceId(),
+                    deviceName = Build.MODEL ?: "Android",
+                    defaultModel = settingsRepository.getModel(),
+                    keys = settingsRepository.getPairedComputers().mapValues { it.value.key },
+                )
+            },
+            storePairing = { id, computer, key ->
+                settingsRepository.savePairedComputer(id, PairedComputer(computer, key))
+                BridgeRuntimeState.pairedComputersChanged()
+                appendLog("Paired with $computer")
+            },
+            onPairingCode = BridgeRuntimeState::setPairingCode,
         )
 
         val result = manager.start()
@@ -244,7 +258,7 @@ class BleKeepAliveService : Service() {
                 containers = list,
             )
         )
-        sendToPc(payload, "container_list", messageId.ifBlank { "list-containers" }, sourceAddress, highPriority = true)
+        sendToPc(payload, "container_list", messageId.ifBlank { "list-containers" }, sourceAddress)
     }
 
     private suspend fun handleCancel(rawJson: String, sourceAddress: String) {
@@ -318,7 +332,7 @@ class BleKeepAliveService : Service() {
         val ackPayload = json.encodeToString(
             ContainerAckResponse(containerId = containerId, chunkCount = chunks.size, messageId = messageId)
         )
-        sendToPc(ackPayload, "container_ack", messageId, sourceAddress, highPriority = true)
+        sendToPc(ackPayload, "container_ack", messageId, sourceAddress)
     }
 
     private suspend fun handlePromptRequest(rawJson: String, sourceAddress: String) {
@@ -599,7 +613,7 @@ class BleKeepAliveService : Service() {
 
     private suspend fun sendResult(response: ResultResponse, targetAddress: String? = null) {
         val payload = json.encodeToString(response)
-        sendToPc(payload, "result", response.messageId, targetAddress, highPriority = true)
+        sendToPc(payload, "result", response.messageId, targetAddress)
     }
 
     private suspend fun sendPartial(
@@ -616,17 +630,17 @@ class BleKeepAliveService : Service() {
                 channel = safeChannel,
             )
         )
-        sendToPc(payload, "partial", messageId, targetAddress)
+        sendToPc(payload, "partial", messageId, targetAddress, droppable = true)
     }
 
     private suspend fun sendError(messageId: String, error: String, targetAddress: String? = null) {
         val payload = json.encodeToString(ErrorResponse(messageId = messageId, error = error))
-        sendToPc(payload, "error", messageId, targetAddress, highPriority = true)
+        sendToPc(payload, "error", messageId, targetAddress)
     }
 
     private suspend fun sendPong(messageId: String, clientTsMs: Long?, targetAddress: String? = null) {
         val payload = json.encodeToString(PongResponse(messageId = messageId, clientTsMs = clientTsMs))
-        sendToPc(payload, "pong", messageId, targetAddress, highPriority = true)
+        sendToPc(payload, "pong", messageId, targetAddress)
     }
 
     private suspend fun sendToPc(
@@ -634,7 +648,7 @@ class BleKeepAliveService : Service() {
         type: String,
         messageId: String,
         targetAddress: String? = null,
-        highPriority: Boolean = false,
+        droppable: Boolean = false,
     ) {
         val manager = bleServerManager
         if (manager == null) {
@@ -644,7 +658,7 @@ class BleKeepAliveService : Service() {
 
         try {
             val resolvedAddress = targetAddress ?: requestRouteByMessageId[messageId]
-            manager.sendJson(payload, resolvedAddress, highPriority = highPriority)
+            manager.sendJson(payload, resolvedAddress, droppable)
             if (type == "result" || type == "error" || type == "pong") {
                 requestRouteByMessageId.remove(messageId)
             }
@@ -699,7 +713,7 @@ class BleKeepAliveService : Service() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Background Sync",
+            "AirBridge",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "Keeps the background service running"
@@ -721,7 +735,7 @@ class BleKeepAliveService : Service() {
         val sanitized = content.replace('\n', ' ').take(100)
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("System Service")
+            .setContentTitle("AirBridge")
             .setContentText(sanitized)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)

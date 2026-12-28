@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentHashMap
 
+/** A code to type on the computer that asked for it. */
+data class PairingPrompt(val address: String, val computer: String, val code: String)
+
 object BridgeRuntimeState {
     private const val maxLogs = 300
 
@@ -17,6 +20,25 @@ object BridgeRuntimeState {
 
     private val _serviceRunning = MutableStateFlow(false)
     val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
+
+    private val _pairing = MutableStateFlow<PairingPrompt?>(null)
+    val pairing: StateFlow<PairingPrompt?> = _pairing.asStateFlow()
+
+    /** Grows when the list of paired computers changes. */
+    private val _pairedRevision = MutableStateFlow(0)
+    val pairedRevision: StateFlow<Int> = _pairedRevision.asStateFlow()
+
+    fun setPairingCode(address: String, computer: String, code: String?) {
+        _pairing.update { shown ->
+            when {
+                code != null -> PairingPrompt(address, computer, code)
+                shown?.address == address -> null
+                else -> shown
+            }
+        }
+    }
+
+    fun pairedComputersChanged() = _pairedRevision.update { it + 1 }
 
     // ── Knowledge Base Containers ────────────────────────────────────────────
     /** In-memory cache of all loaded containers (id → container). */

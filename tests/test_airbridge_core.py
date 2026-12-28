@@ -17,7 +17,7 @@ def pair(core: Protocol, drop_every: int = 0):
     desktop = core.create_session({
         "gattRole": "peripheral", "role": "client", "app": "test-desktop", "appVersion": "2.0.0",
         "deviceId": "desk-1", "deviceName": "Mac", "maxPacket": 180, "handshakePacket": 20,
-        "authRequired": True, "caps": [],
+        "caps": [],
     })
     phone = core.create_session({
         "gattRole": "central", "role": "bridge", "app": "test-bridge", "appVersion": "2.0.0",

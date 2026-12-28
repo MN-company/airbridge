@@ -12,7 +12,7 @@ Installazione con un comando: vedi il [README](../README.md#quick-start). Dal co
    `Shift+G` schermata, `Shift+V` appunti, `Shift+H` mostra o nasconde.
    Mentre la risposta è visibile: `Esc` chiude, `Shift+J` spiega, `Shift+K` riprova con l'immagine,
    `Shift+L` continua con una domanda. Anche il clic apre la spiegazione, il clic destro chiude.
-4. Android: menu `⋯` > `Telefono Android`, `Cerca`, `Collega`.
+4. Android: menu `⋯` > `Telefono Android`, `Cerca`, `Collega`, poi scrivi sul computer il codice che compare sul telefono (solo la prima volta).
 
 ## Come funziona la risposta rapida
 

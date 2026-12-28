@@ -8,7 +8,7 @@ fn cfg(v: Value) -> Config {
 fn desktop_b() -> Value {
     json!({"gattRole":"peripheral","role":"client","app":"desktop","appVersion":"2.0.0",
            "caps":["images"],"deviceId":"mac-1","deviceName":"Mac","maxPacket":180,
-           "handshakePacket":20,"authRequired":true})
+           "handshakePacket":20})
 }
 
 fn page_b() -> Value {
@@ -295,7 +295,7 @@ fn an_older_version_is_refused_not_served_in_clear() {
     let hello = json!({"type":"hello","protocol":2,"deviceId":"old","nonce":"00".repeat(16),"maxPacket":180}).to_string();
     let mut desk = Session::new(cfg(desktop_b()));
     desk.link_up(0, &[1; 64]);
-    for p in frame::split_v2(0, &frame::wrap_body(frame::CT_JSON, hello.as_bytes()), 20).unwrap() {
+    for p in frame::split(0, &frame::wrap_body(frame::CT_JSON, hello.as_bytes()), 20).unwrap() {
         desk.receive(0, &p);
     }
     let mut events = vec![];
@@ -336,7 +336,7 @@ fn the_link_is_sealed_and_refuses_injected_messages() {
         frame::wrap_body(frame::CT_SEALED, &[7; 40]),
         air.clone(),
     ].into_iter().enumerate() {
-        for p in frame::split_v2(tid + n as u16, &body, 180).unwrap() {
+        for p in frame::split(tid + n as u16, &body, 180).unwrap() {
             link.b.receive(link.now, &p);
         }
     }
@@ -475,142 +475,90 @@ fn gzip_roundtrip_for_long_json() {
     assert!(link.n_ab - packets_before < 6, "long text should travel compressed");
 }
 
-// ── Compatibility with 0.2.x (protocol 1) ─────────────────────────────────
+// ── Android layout: the phone is the peripheral and shows the code ────────
 
-fn desktop_a() -> Value {
-    json!({"gattRole":"central","role":"client","app":"desktop","appVersion":"2.0.0",
-           "caps":[],"deviceId":"mac-1","deviceName":"Mac","maxPacket":180,"allowV1":true})
-}
-
-/// Minimal stand-in for the 0.2.4 Android bridge: v1 frames only, unknown
-/// request types answered with an error carrying the same messageId.
-struct LegacyAndroid {
-    chunks: std::collections::HashMap<u16, Vec<Option<Vec<u8>>>>,
-    out: Vec<Vec<u8>>,
-    seen: Vec<Value>,
-    tid: u16,
-}
-
-impl LegacyAndroid {
-    fn receive(&mut self, raw: &[u8]) {
-        if raw[..2] == [0xFE, 0xFD] {
-            let mut pong = raw.to_vec();
-            pong[2] = 2;
-            self.out.push(pong);
-            return;
-        }
-        if raw[0] != 1 {
-            return; // 0.2.4 ignores frames with an unknown version byte
-        }
-        let p = frame::decode(raw).unwrap();
-        let slots = self.chunks.entry(p.tid).or_insert_with(|| vec![None; p.total as usize]);
-        slots[p.index as usize] = Some(p.data);
-        if slots.iter().any(Option::is_none) {
-            return;
-        }
-        let payload: Vec<u8> = self.chunks.remove(&p.tid).unwrap().into_iter().flatten().flatten().collect();
-        let json_bytes = if payload.starts_with(b"gz\x01") {
-            frame::gunzip(&payload[3..]).unwrap()
-        } else if frame::is_bundle(&payload) {
-            frame::decode_bundle(&payload).unwrap().0
-        } else {
-            payload
-        };
-        let msg: Value = serde_json::from_slice(&json_bytes).unwrap();
-        let reply = match msg["type"].as_str().unwrap() {
-            "prompt" => json!({"type":"result","messageId":msg["messageId"],"text":"legacy answer"}),
-            other => json!({"type":"error","messageId":msg["messageId"],"error":format!("Unsupported request type: {other}")}),
-        };
-        self.seen.push(msg);
-        self.tid += 1;
-        self.out.extend(frame::split_v1(self.tid, reply.to_string().as_bytes(), 20).unwrap());
-    }
-}
-
-fn pump_legacy(desktop: &mut Session, phone: &mut LegacyAndroid, now: &mut u64, events: &mut Vec<Event>) {
-    for _ in 0..10 {
-        while let Some(p) = desktop.poll_packet(*now) {
-            phone.receive(&p);
-        }
-        for p in std::mem::take(&mut phone.out) {
-            desktop.receive(*now, &p);
-        }
-        while let Some(e) = desktop.poll_event() {
-            events.push(e);
-        }
-        *now += 100;
-        desktop.tick(*now);
-    }
-}
-
-#[test]
-fn desktop_v2_falls_back_to_v1_with_android_0_2_4() {
-    let mut desktop = Session::new(cfg(desktop_a()));
-    let mut phone = LegacyAndroid { chunks: Default::default(), out: vec![], seen: vec![], tid: 0 };
-    let (mut now, mut events) = (1_000u64, vec![]);
-    desktop.link_up(now, &[7; 64]);
-    pump_legacy(&mut desktop, &mut phone, &mut now, &mut events);
-    assert_eq!(desktop.protocol(), 1);
-    assert_eq!(infos(&events, "ready")[0]["protocol"], 1);
-
-    let prompt = json!({"type":"prompt","messageId":"p1","prompt":"ciao ".repeat(300)});
-    desktop.send_json(now, prompt.to_string().as_bytes()).unwrap();
-    desktop.send_bundle(now, br#"{"type":"prompt","messageId":"p2","prompt":"img"}"#, &[1, 2, 3]).unwrap();
-    desktop.ping(now);
-    pump_legacy(&mut desktop, &mut phone, &mut now, &mut events);
-    let got = messages(&events);
-    assert_eq!(got.len(), 2);
-    assert_eq!(got[0].0["text"], "legacy answer");
-    assert_eq!(phone.seen[1]["prompt"].as_str().unwrap().len(), 1500);
-    assert_eq!(infos(&events, "pong").len(), 1);
-}
-
-#[test]
-fn desktop_v2_falls_back_to_v1_when_hello_gets_no_answer() {
-    let mut desktop = Session::new(cfg(desktop_a()));
-    desktop.link_up(0, &[7; 64]);
-    while desktop.poll_packet(0).is_some() {}
-    desktop.tick(1_999);
-    assert_eq!(desktop.protocol(), 0);
-    desktop.tick(2_000);
-    assert_eq!(desktop.protocol(), 1);
-}
-
-#[test]
-fn v2_peripheral_serves_a_0_2_x_desktop_in_v1() {
-    let mut phone = Session::new(cfg(json!({"gattRole":"peripheral","role":"bridge","app":"android",
-        "appVersion":"2.0.0","deviceId":"droid","deviceName":"Pixel","maxPacket":180,"allowV1":true})));
-    phone.link_up(0, &[9; 64]);
-    for p in frame::split_v1(1, br#"{"type":"prompt","messageId":"old","prompt":"hi"}"#, 20).unwrap() {
-        phone.receive(10, &p);
-    }
-    assert_eq!(phone.protocol(), 1);
-    let mut got = vec![];
-    while let Some(e) = phone.poll_event() {
-        got.push(e);
-    }
-    assert_eq!(messages(&got)[0].0["messageId"], "old");
-    phone.send_json(20, br#"{"type":"result","messageId":"old","text":"ok"}"#).unwrap();
-    assert_eq!(phone.poll_packet(20).unwrap()[0], 1);
-}
-
-#[test]
-fn v2_to_v2_over_topology_a_upgrades_after_v1_framed_hello() {
-    let phone = Session::new(cfg(json!({"gattRole":"peripheral","role":"bridge","app":"android",
-        "appVersion":"2.0.0","deviceId":"droid","deviceName":"Pixel","maxPacket":100,"allowV1":true})));
-    let mut link = Link::new(Session::new(cfg(desktop_a())), phone);
+fn android_link(max_packet: u64) -> Link {
+    let desktop = json!({"gattRole":"central","role":"client","app":"desktop","appVersion":"3.1.0",
+        "caps":[],"deviceId":"mac-1","deviceName":"Mac","maxPacket":180});
+    let phone = json!({"gattRole":"peripheral","role":"bridge","app":"android","appVersion":"3.1.0",
+        "caps":["containers"],"deviceId":"droid","deviceName":"Pixel","maxPacket":max_packet});
+    let mut link = Link::new(Session::new(cfg(desktop)), Session::new(cfg(phone)));
+    link.b.set_pairing_code("135790");
     link.up();
     link.run(3, 50);
-    assert_eq!((link.a.protocol(), link.b.protocol()), (2, 2));
-    assert_eq!(infos(&link.a_events, "ready")[0]["maxPacket"], 100);
-    link.a.send_json(link.now, br#"{"type":"prompt","messageId":"n1","prompt":"hi"}"#).unwrap();
+    link.a.submit_code(link.now, "135790").unwrap();
     link.run(3, 50);
-    assert_eq!(messages(&link.b_events)[0].0["messageId"], "n1");
+    link
+}
+
+#[test]
+fn android_layout_is_encrypted_too() {
+    let mut link = android_link(100);
+    assert!(link.a.is_ready() && link.b.is_ready());
+    let ready = &infos(&link.a_events, "ready")[0];
+    assert_eq!((&ready["encrypted"], &ready["maxPacket"]), (&json!(true), &json!(100)));
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let air = seen.clone();
+    link.drop_ab = Box::new(move |_, p| { air.borrow_mut().extend_from_slice(p); false });
+    link.a.send_json(link.now, br#"{"type":"prompt","messageId":"n1","prompt":"segreto"}"#).unwrap();
+    link.run(3, 50);
+    assert_eq!(messages(&link.b_events)[0].0["prompt"], "segreto");
+    assert!(!seen.borrow().windows(7).any(|w| w == b"segreto"));
+}
+
+/// Protocol 1 (0.2.x) was in clear: nothing of it is understood any more.
+#[test]
+fn protocol_1_is_not_spoken() {
+    let mut link = android_link(180);
+    let old = b"\x01\x00\x01\x00\x00\x00\x01{\"type\":\"prompt\"}";
+    link.b.receive(link.now, old);
+    let mut fresh = Session::new(cfg(desktop_b()));
+    fresh.link_up(0, &[3; 64]);
+    fresh.receive(0, old);
+    link.run(2, 50);
+    assert!(messages(&link.b_events).is_empty());
+    assert!(fresh.poll_packet(0).is_none() && !fresh.is_ready());
+}
+
+#[test]
+fn a_phone_that_never_answers_ends_in_a_timeout() {
+    let mut desktop = Session::new(cfg(page_b()));
+    desktop.link_up(0, &[7; 64]);
+    desktop.tick(15_000);
+    assert!(matches!(desktop.poll_event(), Some(Event::Info(t)) if t.contains("handshake_timeout")));
+}
+
+/// A document library takes minutes over Bluetooth, with losses all along.
+#[test]
+fn a_transfer_of_several_minutes_completes() {
+    let mut link = android_link(180);
+    link.drop_ab = Box::new(|n, _| n % 50 == 0);
+    let mut x = 7u32; // does not compress
+    let image: Vec<u8> = (0..400_000).map(|_| { x = x.wrapping_mul(1103515245).wrapping_add(12345); (x >> 16) as u8 }).collect();
+    link.a.send_bundle(link.now, br#"{"type":"load_container","messageId":"c"}"#, &image).unwrap();
+    for _ in 0..4_000 {
+        if let Some(p) = link.a.poll_packet(link.now) {
+            link.n_ab += 1;
+            if !(link.drop_ab)(link.n_ab, &p) {
+                link.b.receive(link.now, &p);
+            }
+        }
+        while let Some(p) = link.b.poll_packet(link.now) {
+            link.a.receive(link.now, &p);
+        }
+        link.now += 80;
+        link.a.tick(link.now);
+        link.b.tick(link.now);
+    }
+    while let Some(e) = link.b.poll_event() {
+        link.b_events.push(e);
+    }
+    assert_eq!(messages(&link.b_events)[0].1.as_ref(), Some(&image));
 }
 
 #[test]
 fn packet_codec_vectors() {
-    assert_eq!(frame::encode_v2(frame::T_DATA, 0x0102, 3, 4, b"hi"), [2, 0, 1, 2, 0, 3, 0, 4, b'h', b'i']);
+    assert_eq!(frame::encode(frame::T_DATA, 0x0102, 3, 4, b"hi"), [2, 0, 1, 2, 0, 3, 0, 4, b'h', b'i']);
     let body = frame::wrap_body(frame::CT_JSON, b"{}");
     assert_eq!(body, [0, b'{', b'}', 29, 62, 116, 174]);
     assert!(frame::unwrap_body(&body).is_ok());

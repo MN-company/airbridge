@@ -222,7 +222,6 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
             str(k): dict(v) for k, v in _saved.get("paired_bridges", {}).items() if isinstance(v, dict)
         }
         self._bridge_kind = ""
-        self._bridge_protocol = 0
         self._bridge_caps: tuple[str, ...] = ()
         self._hosted_link_listening = False
         self._pairing_dialog: ctk.CTkToplevel | None = None
@@ -1347,19 +1346,25 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
                 self._container_transfer_container_id_by_request.pop(request_id, None)
 
 
-    def _show_pairing_dialog(self, code: str, peer: str) -> None:
+    def _pairing_window(self, title: str, height: int, on_close: Any) -> ctk.CTkToplevel:
         self._close_pairing_dialog()
         self._show_main_window()
         dialog = ctk.CTkToplevel(self.root)
         self._pairing_dialog = dialog
-        dialog.title("Abbinamento iPhone")
-        dialog.geometry("420x250")
+        dialog.title(title)
+        dialog.geometry(f"420x{height}")
         dialog.resizable(False, False)
         dialog.transient(self.root)
         try:
             dialog.attributes("-topmost", True)
         except Exception:
             pass
+        dialog.protocol("WM_DELETE_WINDOW", on_close)
+        return dialog
+
+    def _show_pairing_dialog(self, code: str, peer: str) -> None:
+        """iPhone: the code stands here and is typed on the phone."""
+        dialog = self._pairing_window("Abbinamento iPhone", 250, self._close_pairing_dialog)
         ctk.CTkLabel(dialog, text=f"{peer} vuole collegarsi", font=(UI_FONT, 15, "bold")).pack(pady=(20, 4))
         ctk.CTkLabel(
             dialog, text="Scrivi questo codice nella pagina AirBridge sul telefono.",
@@ -1371,7 +1376,38 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
             font=(UI_FONT, 11), text_color=UI_MUTED,
         ).pack()
         self._ghost_button(dialog, "Chiudi", self._close_pairing_dialog, width=100).pack(pady=(12, 0))
-        dialog.protocol("WM_DELETE_WINDOW", self._close_pairing_dialog)
+
+    def _ask_pairing_code(self, peer: str, problem: str) -> None:
+        """Android: the phone shows the code and it is typed here."""
+
+        def cancel() -> None:
+            self._close_pairing_dialog()
+            self.client.cancel_pairing()
+
+        def submit(_: Any = None) -> None:
+            code = "".join(ch for ch in entry.get() if ch.isdigit())
+            if len(code) != 6:
+                note.configure(text="Il codice ha 6 cifre.", text_color=UI_WARN)
+                return
+            note.configure(text="Controllo il codice...", text_color=UI_MUTED)
+            self.client.submit_pairing_code(code)
+
+        dialog = self._pairing_window("Abbinamento Android", 250, cancel)
+        ctk.CTkLabel(dialog, text=f"Collegamento a {peer}", font=(UI_FONT, 15, "bold")).pack(pady=(20, 4))
+        ctk.CTkLabel(
+            dialog, text="Apri AirBridge sul telefono e scrivi qui il codice che mostra.",
+            font=(UI_FONT, 12), text_color=UI_MUTED,
+        ).pack()
+        entry = ctk.CTkEntry(dialog, width=220, height=52, font=(UI_MONO, 28, "bold"), justify=tk.CENTER)
+        entry.pack(pady=(14, 6))
+        entry.bind("<Return>", submit)
+        note = ctk.CTkLabel(dialog, text=problem, font=(UI_FONT, 11), text_color=UI_WARN)
+        note.pack()
+        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
+        buttons.pack(pady=(8, 0))
+        self._ghost_button(buttons, "Annulla", cancel, width=100).pack(side=tk.LEFT, padx=4)
+        self._ghost_button(buttons, "Abbina", submit, width=100).pack(side=tk.LEFT, padx=4)
+        dialog.after(150, entry.focus_set)
 
     def _close_pairing_dialog(self) -> None:
         dialog = self._pairing_dialog
@@ -2106,7 +2142,6 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
         if event_type == "connected":
             self.connected = True
             self._bridge_kind = str(event.get("bridge", "android"))
-            self._bridge_protocol = int(event.get("protocol", 1) or 1)
             self._bridge_caps = tuple(event.get("caps") or ())
             self._bridge_provider = ""
             if self._bridge_kind == "android":
@@ -2123,14 +2158,15 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
             packet = event.get("max_packet_size", "?")
             kind_label = "iPhone" if self._bridge_kind == "iphone" else "Android"
             self.status_var.set(f"Collegato: {device}")
-            self.bridge_var.set(f"{kind_label} · protocollo {self._bridge_protocol}")
+            sealed = "cifrato" if event.get("encrypted") else "non cifrato"
+            self.bridge_var.set(f"{kind_label} · {sealed}")
             self.link_var.set("Qualità: in misura...")
             self._set_status_dot("ok")
             self._phone_default_model = str(event.get("default_model", ""))
             self._last_link_state = "healthy"
             self._append_log(
                 "System",
-                f"Collegato a {device} ({kind_label}, protocollo {self._bridge_protocol}, pacchetti da {packet} byte)",
+                f"Collegato a {device} ({kind_label}, {sealed}, pacchetti da {packet} byte)",
             )
             self._refresh_capability_state()
             self._refresh_empty_hint()
@@ -2140,6 +2176,10 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
 
         if event_type == "pairing_code":
             self._show_pairing_dialog(str(event.get("code", "")), str(event.get("peer", "iPhone")))
+            return
+
+        if event_type == "pairing_code_needed":
+            self._ask_pairing_code(str(event.get("peer", "")), str(event.get("problem", "")))
             return
 
         if event_type == "pairing_closed":
@@ -2152,6 +2192,7 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
                 self._paired_bridges[peer_id] = {
                     "key": str(event.get("key", "")),
                     "name": str(event.get("name", "iPhone")),
+                    "bridge": str(event.get("bridge", "iphone")),
                 }
                 self._update_settings({"paired_bridges": self._paired_bridges})
                 self._append_log("System", f"Abbinato con {event.get('name', 'iPhone')}: d'ora in poi si collega da solo.")
@@ -2166,7 +2207,6 @@ class DesktopChatApp(MainWindow, QuickFlow, SettingsDialog):
         if event_type == "disconnected":
             self.connected = False
             self._bridge_kind = ""
-            self._bridge_protocol = 0
             self._bridge_caps = ()
             self._show_idle_status()
             self._refresh_capability_state()

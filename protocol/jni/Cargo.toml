@@ -1,0 +1,20 @@
+[package]
+name = "airbridge-jni"
+version = "2.1.0"
+edition = "2021"
+description = "The AirBridge protocol core for the Android app"
+license = "MIT"
+
+[lib]
+name = "airbridge"
+crate-type = ["cdylib"]
+
+[dependencies]
+airbridge-protocol = { path = ".." }
+jni = { version = "0.21", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

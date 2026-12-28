@@ -22,6 +22,50 @@ thread_local! {
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+/// One host operation; the codes and inputs are the same for every host.
+pub fn run_op(s: &mut Session, op: u32, now: u64, data: &[u8]) -> Result<(), String> {
+    match op {
+        OP_LINK_UP => s.link_up(now, data),
+        OP_RECEIVE => s.receive(now, data),
+        OP_SEND_JSON => s.send_json(now, data)?,
+        OP_SEND_BUNDLE => {
+            if data.len() < 4 {
+                return Err("bundle input too short".into());
+            }
+            let meta_len = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+            if data.len() < 4 + meta_len {
+                return Err("bundle input truncated".into());
+            }
+            s.send_bundle(now, &data[4..4 + meta_len], &data[4 + meta_len..])?
+        }
+        OP_TICK => s.tick(now),
+        OP_PING => s.ping(now),
+        OP_SET_PAIRING_CODE => s.set_pairing_code(&String::from_utf8_lossy(data)),
+        OP_SUBMIT_CODE => s.submit_code(now, &String::from_utf8_lossy(data))?,
+        OP_SET_KEY => {
+            let text = String::from_utf8_lossy(data);
+            let (peer, key) = text.split_once('\n').unwrap_or((&text, ""));
+            s.set_key(peer, key)
+        }
+        other => return Err(format!("unknown op {other}")),
+    }
+    Ok(())
+}
+
+/// `kind(1) | json_len(u32 LE) | json | image`; kind 0 = protocol event,
+/// 1 = application message.
+pub fn encode_event(event: Event) -> Vec<u8> {
+    let (kind, json, image) = match event {
+        Event::Info(text) => (0u8, text.into_bytes(), None),
+        Event::Message { json, image } => (1u8, json, image),
+    };
+    let mut out = vec![kind];
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&image.unwrap_or_default());
+    out
+}
+
 fn set_out(bytes: Vec<u8>) -> i32 {
     let len = bytes.len() as i32;
     OUT.with(|o| *o.borrow_mut() = bytes);
@@ -101,34 +145,7 @@ pub extern "C" fn ab_drop(handle: u32) {
 pub unsafe extern "C" fn ab_call(handle: u32, op: u32, now_ms: f64, ptr: *const u8, len: usize) -> i32 {
     let data = input(ptr, len);
     let now = now_ms.max(0.0) as u64;
-    let result = with_session(handle, |s| -> Result<(), String> {
-        match op {
-            OP_LINK_UP => s.link_up(now, data),
-            OP_RECEIVE => s.receive(now, data),
-            OP_SEND_JSON => s.send_json(now, data)?,
-            OP_SEND_BUNDLE => {
-                if data.len() < 4 {
-                    return Err("bundle input too short".into());
-                }
-                let meta_len = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
-                if data.len() < 4 + meta_len {
-                    return Err("bundle input truncated".into());
-                }
-                s.send_bundle(now, &data[4..4 + meta_len], &data[4 + meta_len..])?
-            }
-            OP_TICK => s.tick(now),
-            OP_PING => s.ping(now),
-            OP_SET_PAIRING_CODE => s.set_pairing_code(&String::from_utf8_lossy(data)),
-            OP_SUBMIT_CODE => s.submit_code(now, &String::from_utf8_lossy(data))?,
-            OP_SET_KEY => {
-                let text = String::from_utf8_lossy(data);
-                let (peer, key) = text.split_once('\n').unwrap_or((&text, ""));
-                s.set_key(peer, key)
-            }
-            other => return Err(format!("unknown op {other}")),
-        }
-        Ok(())
-    });
+    let result = with_session(handle, |s| run_op(s, op, now, data));
     match result {
         Some(Ok(())) => 0,
         Some(Err(e)) => {
@@ -151,26 +168,11 @@ pub extern "C" fn ab_poll_packet(handle: u32, now_ms: f64) -> i32 {
     }
 }
 
-/// Next event, or -1. Layout: `kind(1) | json_len(u32 LE) | json | image`.
-/// kind 0 = protocol event, 1 = application message.
+/// Next event, or -1. Layout: see `encode_event`.
 #[no_mangle]
 pub extern "C" fn ab_poll_event(handle: u32) -> i32 {
     match with_session(handle, |s| s.poll_event()).flatten() {
-        Some(Event::Info(text)) => {
-            let mut out = vec![0u8];
-            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-            out.extend_from_slice(text.as_bytes());
-            set_out(out)
-        }
-        Some(Event::Message { json, image }) => {
-            let mut out = vec![1u8];
-            out.extend_from_slice(&(json.len() as u32).to_le_bytes());
-            out.extend_from_slice(&json);
-            if let Some(image) = image {
-                out.extend_from_slice(&image);
-            }
-            set_out(out)
-        }
+        Some(event) => set_out(encode_event(event)),
         None => -1,
     }
 }
@@ -185,7 +187,7 @@ pub extern "C" fn ab_out_len() -> usize {
     OUT.with(|o| o.borrow().len())
 }
 
-/// 0 = handshake pending, 1 = legacy protocol, 2 = protocol v2.
+/// 0 = peer not verified yet, 2 = ready.
 #[no_mangle]
 pub extern "C" fn ab_protocol(handle: u32) -> i32 {
     with_session(handle, |s| s.protocol() as i32).unwrap_or(-1)

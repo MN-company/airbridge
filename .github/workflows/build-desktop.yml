@@ -14,6 +14,7 @@ on:
     paths:
       - "desktop/**"
       - "android/**"
+      - "protocol/**"
       - ".github/workflows/build-desktop.yml"
       - "scripts/build_desktop_bundle.sh"
       - "docs/install.*"
@@ -141,6 +142,15 @@ jobs:
         shell: bash
         run: |
           echo "sdk.dir=$ANDROID_SDK_ROOT" > android/GeminiBluetoothBridge/local.properties
+
+      - name: Build the protocol core for Android
+        run: |
+          bash scripts/build_android_core.sh
+          bash scripts/build_android_core.sh host
+
+      - name: Test the encrypted link of the app
+        working-directory: android/GeminiBluetoothBridge
+        run: gradle testDebugUnitTest
 
       - name: Build debug APK
         shell: bash

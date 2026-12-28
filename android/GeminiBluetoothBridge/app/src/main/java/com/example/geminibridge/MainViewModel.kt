@@ -19,7 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-const val APP_VERSION_NAME = "0.2.4"
+const val APP_VERSION_NAME = "3.1.0"
 
 @Serializable
 data class IncomingEnvelope(
@@ -149,6 +149,8 @@ data class UiState(
     val updateUrl: String = "",
     val updateAssetUrl: String = "",
     val updateError: String = "",
+    val pairing: PairingPrompt? = null,
+    val pairedComputers: Map<String, PairedComputer> = emptyMap(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -188,7 +190,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(serviceRunning = running) }
             }
         }
+        viewModelScope.launch {
+            BridgeRuntimeState.pairing.collect { prompt ->
+                _uiState.update { it.copy(pairing = prompt) }
+            }
+        }
+        viewModelScope.launch {
+            BridgeRuntimeState.pairedRevision.collect {
+                _uiState.update { it.copy(pairedComputers = settingsRepository.getPairedComputers()) }
+            }
+        }
         checkForAppUpdates(silent = true)
+    }
+
+    /** From now on that computer needs a new code; open links are closed too. */
+    fun forgetComputer(id: String) {
+        settingsRepository.forgetPairedComputer(id)
+        BridgeRuntimeState.pairedComputersChanged()
+        restartBridgeService()
     }
 
     fun updatePermissions(granted: Boolean) {

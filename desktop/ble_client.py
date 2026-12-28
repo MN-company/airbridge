@@ -61,6 +61,7 @@ PING_INTERVAL_SECONDS = 30.0
 PING_TIMEOUT_SECONDS = 90.0
 HOSTED_PING_INTERVAL_SECONDS = 8.0
 HOSTED_PING_TIMEOUT_SECONDS = 26.0
+MAX_SILENT_ANSWERS = 3  # then an Android phone is not tried again on our own
 RECONNECT_BASE_SECONDS = 1.5
 RECONNECT_MAX_SECONDS = 8.0
 DISCOVERY_INTERVAL_SECONDS = 8.0
@@ -72,8 +73,6 @@ MODE_ANDROID = "android"
 MODE_IPHONE = "iphone"
 MODES = (MODE_AUTO, MODE_ANDROID, MODE_IPHONE)
 
-# What a 0.2.x Android bridge can do: it predates capability negotiation.
-LEGACY_CAPS = ("containers", "web_search", "thinking", "images", "cancel")
 DESKTOP_CAPS = ("nack", "crc", "gzip", "bundle", "partial_delta", "bridge_info")
 
 EventSink = Callable[[dict[str, Any]], None]
@@ -140,6 +139,7 @@ class BleChatClient:
         self._app_version = "2.0.0"
         self._keys: dict[str, str] = {}
         self._pairing_code: str | None = None
+        self._silent_answers: dict[str, int] = {}
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -197,12 +197,21 @@ class BleChatClient:
     def new_pairing_code(self) -> None:
         self._run_coro(self._issue_pairing_code(None))
 
+    def submit_pairing_code(self, code: str) -> None:
+        """The code an Android phone is showing."""
+        self._run_coro(self._submit_pairing_code(code))
+
+    def cancel_pairing(self) -> None:
+        """Nobody typed the code: leave that phone alone until asked again."""
+        self._run_coro(self._drop_phone())
+
     def scan_devices(self) -> None:
         self._run_coro(self._scan_devices())
 
     def connect(self, address: str) -> None:
         self._last_connected_address = address
         self._known_addresses.add(address)
+        self._silent_answers.pop(address, None)
         self._stop_reconnect()
         self._run_coro(self._connect(address))
 
@@ -528,10 +537,10 @@ class BleChatClient:
         if name == "ready":
             peer = event.get("peer") or {}
             link.ready = True
-            link.protocol = int(event.get("protocol", 1))
+            link.protocol = int(event.get("protocol", 2))
             link.peer = peer
             link.max_packet = int(event.get("maxPacket") or link.max_packet)
-            link.caps = tuple(peer.get("caps") or ()) if link.protocol >= 2 else LEGACY_CAPS
+            link.caps = tuple(peer.get("caps") or ())
             link.last_pong = time.monotonic()
             link.last_ping = time.monotonic()
             if peer.get("deviceName"):
@@ -550,8 +559,8 @@ class BleChatClient:
                 }
             )
             self._emit({"type": "link_status", "state": "healthy", "text": "Collegamento attivo"})
-            if link.kind == "iphone":
-                self._emit({"type": "pairing_closed"})
+            self._silent_answers.pop(link.address, None)
+            self._emit({"type": "pairing_closed"})
         elif name == "pong":
             link.last_pong = time.monotonic()
             quality: dict[str, Any] = {"type": "link_quality"}
@@ -561,6 +570,18 @@ class BleChatClient:
         elif name == "pairing_started":
             peer = event.get("peer") or {}
             self._loop.create_task(self._issue_pairing_code(str(peer.get("deviceName") or "iPhone")))
+        elif name == "need_code":  # Android: the phone shows it, we type it
+            peer = event.get("peer") or {}
+            self._emit(
+                {
+                    "type": "pairing_code_needed",
+                    "peer": str(peer.get("deviceName") or "Il telefono"),
+                    "problem": {
+                        "bad_code": "Codice sbagliato, riprova.",
+                        "no_code": "Il telefono non mostra ancora un codice: aspetta che compaia.",
+                    }.get(str(event.get("reason")), ""),
+                }
+            )
         elif name == "pairing_attempt_failed":
             self._emit(
                 {
@@ -580,27 +601,43 @@ class BleChatClient:
                         "type": "paired",
                         "peer_id": peer_id,
                         "key": key,
-                        "name": str(peer.get("deviceName") or "iPhone"),
+                        "bridge": link.kind,
+                        "name": str(peer.get("deviceName") or ("iPhone" if link.kind == "iphone" else "Android")),
                     }
                 )
         elif name == "auth_failed":
             self._pairing_code = None
+            reason = str(event.get("reason"))
             self._emit({"type": "pairing_closed"})
-            self._emit(
-                {
-                    "type": "error",
-                    "text": {
-                        "locked": "Troppi codici sbagliati. Aspetta mezzo minuto, poi ricollega l'iPhone.",
-                        "peer_too_old": "La pagina sull'iPhone è di una versione precedente: ricaricala in Bluefy.",
-                    }.get(str(event.get("reason")), f"Abbinamento non riuscito ({event.get('reason')})"),
-                }
-            )
+            self._emit({"type": "error", "text": self._refusal_text(link, reason)})
+            if link.kind == "android":
+                gave_up = self._gave_up_on(link.address) or reason != "handshake_timeout"
+                self._loop.create_task(self._drop_phone(forget=gave_up))
         elif name == "link_reset":
             link.ready = False
             link.partials.clear()
             self._emit({"type": "status", "text": "L'iPhone si sta ricollegando..."})
         elif name in ("message_lost", "send_failed"):
             self._emit({"type": "status", "text": "Un messaggio Bluetooth è andato perso: riprova se la risposta non arriva."})
+
+    def _gave_up_on(self, address: str) -> bool:
+        """Counts a connection that never got verified; three in a row are enough."""
+        self._silent_answers[address] = self._silent_answers.get(address, 0) + 1
+        return self._silent_answers[address] >= MAX_SILENT_ANSWERS
+
+    @staticmethod
+    def _refusal_text(link: _Link, reason: str) -> str:
+        phone = "l'iPhone" if link.kind == "iphone" else "il telefono"
+        old = (
+            "La pagina sull'iPhone è di una versione precedente: ricaricala in Bluefy."
+            if link.kind == "iphone"
+            else "Il telefono non risponde in modo cifrato: aggiorna l'app AirBridge su Android."
+        )
+        return {
+            "locked": f"Troppi codici sbagliati. Aspetta mezzo minuto, poi ricollega {phone}.",
+            "peer_too_old": old,
+            "handshake_timeout": old,
+        }.get(reason, f"Abbinamento non riuscito ({reason})")
 
     # ── Android bridge: this computer is the GATT central ─────────────────
 
@@ -652,6 +689,7 @@ class BleChatClient:
             busy = (
                 self._connecting
                 or self._active_link() is not None
+                or self._android is not None  # connected, waiting for the code
                 or (self._reconnect_task is not None and not self._reconnect_task.done())
             )
             if not busy:
@@ -706,7 +744,8 @@ class BleChatClient:
                     "deviceId": self._device_id,
                     "deviceName": self._device_name,
                     "maxPacket": max_packet,
-                    "allowV1": True,
+                    "handshakePacket": DEFAULT_MAX_PACKET_SIZE,
+                    "keys": dict(self._keys),
                 }
             )
             link = _Link(
@@ -723,7 +762,7 @@ class BleChatClient:
             self._last_connected_address = address
             self._known_addresses.add(address)
             self._stop_reconnect()
-            # "connected" is emitted once the handshake settles the protocol version.
+            # "connected" is emitted once the phone is verified.
             self._start_link(link)
         except Exception as exc:
             self._stop_link(self._android)
@@ -742,15 +781,13 @@ class BleChatClient:
         if client is None or link is None or not client.is_connected:
             raise RuntimeError("telefono non collegato")
         backlog = link.session.pending_packets
-        # Protocol 1 has no retransmission: bulk transfers need acknowledged writes.
-        acked = (reliable and link.protocol < 2) or (self._is_windows and backlog == 0 and link.protocol < 2)
         try:
-            await client.write_gatt_char(WRITE_CHAR_UUID, packet, response=acked)
+            await client.write_gatt_char(WRITE_CHAR_UUID, packet, response=reliable)
         except BleakError:
             await client.write_gatt_char(WRITE_CHAR_UUID, packet, response=True)
             return
         link.writes += 1
-        if not acked:
+        if not reliable:  # acknowledged writes set the pace by themselves
             if self._is_windows:
                 every, delay = (16, 0.0008) if backlog > 140 else (8, 0.0012)
             else:
@@ -793,8 +830,12 @@ class BleChatClient:
         self._client = None
         link = self._android
         self._android = None
+        waiting_code = link is not None and not link.ready
         self._stop_link(link)
+        self._emit({"type": "pairing_closed"})
         self._emit({"type": "disconnected"})
+        if waiting_code and link is not None and self._gave_up_on(link.address):
+            self.forget_address(link.address)
         self._start_reconnect()
 
     def _start_reconnect(self) -> None:
@@ -909,7 +950,6 @@ class BleChatClient:
                 "deviceName": self._device_name,
                 "maxPacket": HOSTED_MAX_PACKET,
                 "handshakePacket": HOSTED_HANDSHAKE_PACKET,
-                "authRequired": True,
                 "keys": dict(self._keys),
             }
         )
@@ -983,6 +1023,23 @@ class BleChatClient:
             self._pairing_code = f"{secrets.randbelow(1_000_000):06d}"
         link.session.set_pairing_code(self._pairing_code)
         self._emit({"type": "pairing_code", "code": self._pairing_code, "peer": peer_name or "iPhone"})
+
+    async def _submit_pairing_code(self, code: str) -> None:
+        link = self._android
+        if link is None:
+            self._emit({"type": "error", "text": "Il telefono si è scollegato: collegalo di nuovo."})
+            return
+        try:
+            link.session.submit_code(code)
+        except ProtocolError:
+            return  # typed twice, or the phone already gave up
+        link.wake.set()
+
+    async def _drop_phone(self, forget: bool = True) -> None:
+        link = self._android
+        if link is not None and forget:
+            self.forget_address(link.address)
+        await self._disconnect()
 
     async def _forget_bridge(self, peer_id: str) -> None:
         link = self._iphone

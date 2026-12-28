@@ -164,6 +164,8 @@ private fun BridgeScreen(
         // ── Header ──────────────────────────────────────────────────────────
         StatusHeader(uiState = uiState)
 
+        uiState.pairing?.let { PairingCard(it) }
+
         // ── Warning banners ─────────────────────────────────────────────────
         if (!uiState.permissionsGranted) {
             BannerButton(
@@ -194,6 +196,7 @@ private fun BridgeScreen(
                     onRefreshModels = { viewModel.loadAvailableModels(apiKey) },
                     onCheckUpdates = { viewModel.checkForAppUpdates(silent = false) },
                     onOpenUpdate = { url -> onOpenExternalUrl(url) },
+                    onForgetComputer = { viewModel.forgetComputer(it) },
                 )
                 Tab.CONTAINERS -> ContainersTab()
                 Tab.LOGS       -> LogsTab(logs = uiState.logs)
@@ -225,7 +228,7 @@ private fun StatusHeader(uiState: UiState) {
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Device Hub",
+                    text = "AirBridge",
                     fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                     color = TextPrim,
                 )
@@ -234,6 +237,43 @@ private fun StatusHeader(uiState: UiState) {
                     fontSize = 12.sp, color = TextSec,
                     maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+// ─── Pairing ──────────────────────────────────────────────────────────────────
+
+@Composable
+private fun PairingCard(prompt: PairingPrompt) {
+    Column(
+        modifier = Modifier.fillMaxWidth().background(SurfCard2).padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("${prompt.computer} vuole collegarsi", color = TextPrim, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            prompt.code, color = AccentGrn, fontSize = 40.sp, letterSpacing = 6.sp,
+            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+        )
+        Text(
+            "Scrivi questo codice in AirBridge sul computer. Se non sei tu, ignoralo.",
+            color = TextSec, fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun PairedComputersCard(computers: Map<String, PairedComputer>, onForget: (String) -> Unit) {
+    AppCard {
+        SectionTitle("Computer abbinati")
+        if (computers.isEmpty()) {
+            Text("Nessuno. Il codice compare qui quando un computer si collega.", color = TextSec, fontSize = 12.sp)
+        }
+        computers.forEach { (id, computer) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(computer.name, color = TextPrim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { onForget(id) }) { Text("Dimentica", color = Danger, fontSize = 12.sp) }
             }
         }
     }
@@ -301,11 +341,13 @@ private fun SettingsTab(
     onSave: () -> Unit, onRestart: () -> Unit, onRefreshModels: () -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenUpdate: (String) -> Unit,
+    onForgetComputer: (String) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item { PairedComputersCard(uiState.pairedComputers, onForgetComputer) }
         item {
             AppCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

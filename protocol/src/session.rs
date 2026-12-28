@@ -7,7 +7,6 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub const PROTOCOL_VERSION: u64 = 2;
-const V1_FALLBACK_MS: u64 = 2_000;
 const HANDSHAKE_TIMEOUT_MS: u64 = 15_000;
 const NACK_IDLE_MS: u64 = 400;
 const NACK_MIN_INTERVAL_MS: u64 = 200;
@@ -18,12 +17,11 @@ const MAX_RESENDS: u8 = 3;
 /// be given up while it is still on its way.
 const HOLD_MS: u64 = 12_000;
 const MAX_GAP_NACKS: u64 = 8;
-const V1_ASSEMBLY_TIMEOUT_MS: u64 = 300_000;
-const V2_ASSEMBLY_TIMEOUT_MS: u64 = 60_000;
+/// Without a single new fragment. A long message may take minutes.
+const ASSEMBLY_TIMEOUT_MS: u64 = 60_000;
 const MAX_UNACKED: usize = 64;
 const DONE_MEMORY: usize = 128;
-const V1_GZIP_THRESHOLD: usize = 900;
-const V2_GZIP_THRESHOLD: usize = 600;
+const GZIP_THRESHOLD: usize = 600;
 const MAX_CODE_FAILURES: u8 = 3;
 /// After three wrong codes nobody can try again for a while.
 const LOCK_MS: u64 = 30_000;
@@ -36,7 +34,7 @@ const STEP_OFFER: u8 = 1;
 const STEP_ANSWER: u8 = 2;
 const STEP_CONFIRM: u8 = 3;
 const MAX_TID: u64 = 0xFFFF;
-/// A v2-framed `hello` always travels as message 0: it opens a new link, so
+/// A `hello` always travels as message 0: it opens a new link, so
 /// it must get through even when the peer still holds state from the last one.
 const HELLO_TID: u16 = 0;
 
@@ -69,8 +67,6 @@ pub struct Config {
     pub device_name: String,
     pub max_packet: usize,
     pub handshake_packet: usize,
-    pub allow_v1: bool,
-    pub auth_required: bool,
     pub keys: HashMap<String, String>,
     pub extra: Map<String, Value>,
 }
@@ -112,8 +108,6 @@ impl Config {
             device_name: s("deviceName"),
             max_packet,
             handshake_packet,
-            allow_v1: v.get("allowV1").and_then(Value::as_bool).unwrap_or(false),
-            auth_required: v.get("authRequired").and_then(Value::as_bool).unwrap_or(false),
             keys,
             extra: v.get("extra").and_then(Value::as_object).cloned().unwrap_or_default(),
         })
@@ -128,17 +122,10 @@ pub enum Event {
     Message { json: Vec<u8>, image: Option<Vec<u8>> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Mode {
-    Undecided,
-    V1,
-    V2,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 enum State {
     Idle,
-    AwaitHelloAck { hello_id: String, started: u64 },
+    AwaitHelloAck { started: u64 },
     AwaitCode,
     AwaitAnswer,
     AwaitHello { started: u64 },
@@ -156,16 +143,14 @@ struct Outgoing {
     resends: u8,
 }
 
-enum TxItem {
-    Raw(Vec<u8>),
-    Ref(u16, usize),
-}
+/// One packet of an unacknowledged message.
+struct TxItem(u16, usize);
 
 struct Assembly {
     total: u16,
     chunks: Vec<Option<Vec<u8>>>,
     received: usize,
-    created: u64,
+    last_progress: u64,
     last_activity: u64,
     last_nack: u64,
     nacks: u8,
@@ -177,7 +162,7 @@ impl Assembly {
             total,
             chunks: vec![None; total as usize],
             received: 0,
-            created: now,
+            last_progress: now,
             last_activity: now,
             last_nack: 0,
             nacks: 0,
@@ -188,6 +173,8 @@ impl Assembly {
         let slot = &mut self.chunks[index as usize];
         if slot.is_none() {
             self.received += 1;
+            self.last_progress = now;
+            self.nacks = 0;
         }
         *slot = Some(data);
         self.last_activity = now;
@@ -214,7 +201,6 @@ impl Assembly {
 
 pub struct Session {
     cfg: Config,
-    mode: Mode,
     state: State,
     nonce: Vec<u8>,
     peer_nonce: Vec<u8>,
@@ -236,11 +222,9 @@ pub struct Session {
     ctrl_q: VecDeque<Vec<u8>>,
     data_q: VecDeque<TxItem>,
     unacked: Vec<Outgoing>,
-    next_v1_tid: u16,
     next_seq: u64,
 
-    v1_assemblies: HashMap<u16, Assembly>,
-    v2_assemblies: HashMap<u16, Assembly>,
+    assemblies: HashMap<u16, Assembly>,
     crc_failures: HashMap<u16, u8>,
     done: VecDeque<u16>,
     expected: u64,
@@ -258,7 +242,6 @@ impl Session {
         let tx_packet = cfg.max_packet;
         Session {
             cfg,
-            mode: Mode::Undecided,
             state: State::Idle,
             nonce: Vec::new(),
             peer_nonce: Vec::new(),
@@ -277,10 +260,8 @@ impl Session {
             ctrl_q: VecDeque::new(),
             data_q: VecDeque::new(),
             unacked: Vec::new(),
-            next_v1_tid: 1,
             next_seq: 1,
-            v1_assemblies: HashMap::new(),
-            v2_assemblies: HashMap::new(),
+            assemblies: HashMap::new(),
             crc_failures: HashMap::new(),
             done: VecDeque::new(),
             expected: 1,
@@ -297,26 +278,17 @@ impl Session {
         self.state == State::Ready
     }
 
-    /// Negotiated protocol version: 0 until the handshake settles.
+    /// Protocol version in use: 0 until the peer is verified.
     pub fn protocol(&self) -> u8 {
-        match (self.state == State::Ready, self.mode) {
-            (true, Mode::V1) => 1,
-            (true, Mode::V2) => 2,
-            _ => 0,
-        }
+        if self.is_ready() { PROTOCOL_VERSION as u8 } else { 0 }
     }
 
     // ── Host commands ──────────────────────────────────────────────────────
 
-    /// Only the link with 0.2.x phones is in clear.
-    fn secure(&self) -> bool {
-        !self.cfg.allow_v1 || self.cfg.auth_required
-    }
-
     /// The GATT link is usable. `entropy`: 64 fresh random bytes.
     pub fn link_up(&mut self, now: u64, entropy: &[u8]) {
         self.nonce = entropy[..entropy.len().min(NONCE)].to_vec();
-        if self.secure() && entropy.len() < MIN_ENTROPY {
+        if entropy.len() < MIN_ENTROPY {
             self.fail("weak_randomness");
             return;
         }
@@ -328,14 +300,9 @@ impl Session {
                 let mut hello = self.identity("hello");
                 hello.insert("messageId".into(), json!(hello_id));
                 let text = Value::Object(hello).to_string();
-                if self.cfg.allow_v1 {
-                    self.queue_v1(text.as_bytes(), self.cfg.handshake_packet);
-                } else {
-                    self.mode = Mode::V2;
-                    self.queue_v2_tid(HELLO_TID, frame::CT_JSON, text.as_bytes(), self.cfg.handshake_packet);
-                    self.my_hello = text.into_bytes();
-                }
-                self.state = State::AwaitHelloAck { hello_id, started: now };
+                self.queue_tid(HELLO_TID, frame::CT_JSON, text.as_bytes(), self.cfg.handshake_packet);
+                self.my_hello = text.into_bytes();
+                self.state = State::AwaitHelloAck { started: now };
             }
             GattRole::Peripheral => self.state = State::AwaitHello { started: now },
         }
@@ -369,51 +336,24 @@ impl Session {
 
     pub fn send_json(&mut self, _now: u64, text: &[u8]) -> Result<(), String> {
         self.require_ready()?;
-        match self.mode {
-            Mode::V2 => {
-                if text.len() >= V2_GZIP_THRESHOLD {
-                    let packed = frame::gzip(text);
-                    self.queue_v2(frame::CT_JSON_GZIP, &packed, self.tx_packet);
-                } else {
-                    self.queue_v2(frame::CT_JSON, text, self.tx_packet);
-                }
-            }
-            _ => {
-                if text.len() >= V1_GZIP_THRESHOLD {
-                    let mut payload = frame::GZ_PREFIX.to_vec();
-                    payload.extend_from_slice(&frame::gzip(text));
-                    self.queue_v1(&payload, self.tx_packet);
-                } else {
-                    self.queue_v1(text, self.tx_packet);
-                }
-            }
+        if text.len() >= GZIP_THRESHOLD {
+            self.queue(frame::CT_JSON_GZIP, &frame::gzip(text), self.tx_packet);
+        } else {
+            self.queue(frame::CT_JSON, text, self.tx_packet);
         }
         Ok(())
     }
 
     pub fn send_bundle(&mut self, _now: u64, metadata: &[u8], image: &[u8]) -> Result<(), String> {
         self.require_ready()?;
-        let bundle = frame::encode_bundle(metadata, image);
-        match self.mode {
-            Mode::V2 => self.queue_v2(frame::CT_BUNDLE, &bundle, self.tx_packet),
-            _ => self.queue_v1(&bundle, self.tx_packet),
-        }
+        self.queue(frame::CT_BUNDLE, &frame::encode_bundle(metadata, image), self.tx_packet);
         Ok(())
     }
 
     pub fn ping(&mut self, now: u64) {
         self.last_ping = Some(now);
         let ts = (now & 0xFFFF_FFFF) as u32;
-        match self.mode {
-            Mode::V2 => self.ctrl_q.push_back(frame::encode_v2(frame::T_PING, 0, 0, 0, &ts.to_be_bytes())),
-            _ => {
-                let mut p = frame::LEGACY_PING_MAGIC.to_vec();
-                p.push(frame::LEGACY_PING);
-                p.extend_from_slice(&ts.to_be_bytes());
-                p.push(0);
-                self.ctrl_q.push_back(p);
-            }
-        }
+        self.ctrl_q.push_back(frame::encode(frame::T_PING, 0, 0, 0, &ts.to_be_bytes()));
     }
 
     /// Next packet to write to the link, control packets first.
@@ -421,18 +361,13 @@ impl Session {
         if let Some(p) = self.ctrl_q.pop_front() {
             return Some(p);
         }
-        while let Some(item) = self.data_q.pop_front() {
-            match item {
-                TxItem::Raw(p) => return Some(p),
-                TxItem::Ref(tid, idx) => {
-                    if let Some(out) = self.unacked.iter_mut().find(|o| o.tid == tid) {
-                        out.queued = out.queued.saturating_sub(1);
-                        if out.queued == 0 {
-                            out.last_polled = Some(now);
-                        }
-                        return Some(out.packets[idx].clone());
-                    }
+        while let Some(TxItem(tid, idx)) = self.data_q.pop_front() {
+            if let Some(out) = self.unacked.iter_mut().find(|o| o.tid == tid) {
+                out.queued = out.queued.saturating_sub(1);
+                if out.queued == 0 {
+                    out.last_polled = Some(now);
                 }
+                return Some(out.packets[idx].clone());
             }
         }
         None
@@ -447,36 +382,30 @@ impl Session {
     }
 
     pub fn tick(&mut self, now: u64) {
-        match self.state.clone() {
-            State::AwaitHelloAck { started, .. } => {
-                if self.cfg.allow_v1 && now.saturating_sub(started) >= V1_FALLBACK_MS {
-                    self.become_ready_v1("no hello_ack");
-                } else if now.saturating_sub(started) >= HANDSHAKE_TIMEOUT_MS {
-                    self.fail("handshake_timeout");
-                }
+        if let State::AwaitHelloAck { started } = self.state {
+            if now.saturating_sub(started) >= HANDSHAKE_TIMEOUT_MS {
+                self.fail("handshake_timeout");
             }
-            _ => {}
         }
 
         // Receiver: ask again for chunks that never arrived.
-        let nack_room = self.tx_packet.saturating_sub(frame::V2_HEADER) / 2;
+        let nack_room = self.tx_packet.saturating_sub(frame::HEADER) / 2;
         let mut lost = Vec::new();
-        for (tid, asm) in self.v2_assemblies.iter_mut() {
-            if now.saturating_sub(asm.created) > V2_ASSEMBLY_TIMEOUT_MS || asm.nacks >= MAX_NACKS {
+        for (tid, asm) in self.assemblies.iter_mut() {
+            if now.saturating_sub(asm.last_progress) > ASSEMBLY_TIMEOUT_MS || asm.nacks >= MAX_NACKS {
                 lost.push(*tid);
             } else if !asm.complete() && now.saturating_sub(asm.last_activity) >= NACK_IDLE_MS {
                 asm.last_activity = now;
                 asm.last_nack = now;
                 asm.nacks += 1;
                 let data: Vec<u8> = asm.missing(nack_room).iter().flat_map(|i| i.to_be_bytes()).collect();
-                self.ctrl_q.push_back(frame::encode_v2(frame::T_NACK, *tid, 0, 0, &data));
+                self.ctrl_q.push_back(frame::encode(frame::T_NACK, *tid, 0, 0, &data));
             }
         }
         for tid in lost {
-            self.v2_assemblies.remove(&tid);
+            self.assemblies.remove(&tid);
             self.info(json!({"event": "message_lost", "tid": tid, "reason": "incomplete"}));
         }
-        self.v1_assemblies.retain(|_, a| now.saturating_sub(a.created) <= V1_ASSEMBLY_TIMEOUT_MS);
 
         // Sender: resend messages that were never acknowledged.
         let mut failed = Vec::new();
@@ -490,7 +419,7 @@ impl Session {
                         out.queued = out.packets.len();
                         out.last_polled = None;
                         for idx in 0..out.packets.len() {
-                            self.data_q.push_back(TxItem::Ref(out.tid, idx));
+                            self.data_q.push_back(TxItem(out.tid, idx));
                         }
                     }
                 }
@@ -508,8 +437,8 @@ impl Session {
                 self.last_gap_nack = now;
                 for seq in self.expected..newest.min(self.expected + MAX_GAP_NACKS) {
                     let tid = tid_of(seq);
-                    if !self.held.contains_key(&seq) && !self.v2_assemblies.contains_key(&tid) {
-                        self.ctrl_q.push_back(frame::encode_v2(frame::T_NACK, tid, 0, 0, &[]));
+                    if !self.held.contains_key(&seq) && !self.assemblies.contains_key(&tid) {
+                        self.ctrl_q.push_back(frame::encode(frame::T_NACK, tid, 0, 0, &[]));
                     }
                 }
             }
@@ -531,69 +460,20 @@ impl Session {
 
     /// A packet arrived from the link.
     pub fn receive(&mut self, now: u64, raw: &[u8]) {
-        if raw.len() >= 8 && raw[..2] == frame::LEGACY_PING_MAGIC {
-            match raw[2] {
-                frame::LEGACY_PING => {
-                    let mut p = raw[..8].to_vec();
-                    p[2] = frame::LEGACY_PONG;
-                    self.ctrl_q.push_back(p);
-                }
-                frame::LEGACY_PONG => self.on_pong(now),
-                _ => {}
-            }
-            return;
-        }
         let Some(packet) = frame::decode(raw) else {
             self.info(json!({"event": "bad_packet", "length": raw.len()}));
             return;
         };
-        if packet.version == frame::V1 {
-            self.receive_v1(now, packet);
-        } else {
-            self.receive_v2(now, packet);
+        match packet.ptype {
+            frame::T_PING => self.ctrl_q.push_back(frame::encode(frame::T_PONG, 0, 0, 0, &packet.data)),
+            frame::T_PONG => self.on_pong(now),
+            frame::T_ACK => self.drop_outgoing(packet.tid),
+            frame::T_NACK => self.on_nack(packet),
+            _ => self.on_data(now, packet),
         }
     }
 
     // ── Receive paths ──────────────────────────────────────────────────────
-
-    fn receive_v1(&mut self, now: u64, p: Packet) {
-        if self.mode == Mode::V2 && self.state == State::Ready {
-            return;
-        }
-        let asm = self.v1_assemblies.entry(p.tid).or_insert_with(|| Assembly::new(p.total, now));
-        if asm.total != p.total {
-            self.v1_assemblies.remove(&p.tid);
-            return;
-        }
-        asm.add(p.index, p.data, now);
-        if !asm.complete() {
-            return;
-        }
-        let payload = asm.join();
-        self.v1_assemblies.remove(&p.tid);
-
-        let decoded = if payload.starts_with(frame::GZ_PREFIX) {
-            frame::gunzip(&payload[3..]).map(|j| (j, None))
-        } else if frame::is_bundle(&payload) {
-            frame::decode_bundle(&payload).map(|(m, i)| (m, Some(i)))
-        } else {
-            Ok((payload, None))
-        };
-        match decoded {
-            Ok((json, image)) => self.on_message(now, json, image, frame::V1),
-            Err(e) => self.info(json!({"event": "bad_message", "error": e})),
-        }
-    }
-
-    fn receive_v2(&mut self, now: u64, p: Packet) {
-        match p.ptype {
-            frame::T_PING => self.ctrl_q.push_back(frame::encode_v2(frame::T_PONG, 0, 0, 0, &p.data)),
-            frame::T_PONG => self.on_pong(now),
-            frame::T_ACK => self.drop_outgoing(p.tid),
-            frame::T_NACK => self.on_nack(p),
-            _ => self.on_data(now, p),
-        }
-    }
 
     fn on_nack(&mut self, p: Packet) {
         let Some(out) = self.unacked.iter_mut().find(|o| o.tid == p.tid) else { return };
@@ -609,11 +489,11 @@ impl Session {
         out.last_polled = None;
         for idx in wanted {
             out.queued += 1;
-            self.data_q.push_back(TxItem::Ref(p.tid, idx));
+            self.data_q.push_back(TxItem(p.tid, idx));
         }
     }
 
-    /// A v2-framed hello (message 0). A hello with a nonce we have not seen
+    /// A hello (message 0). A hello with a nonce we have not seen
     /// means the peer opened a new link: forget the old one and start over.
     fn on_hello_packet(&mut self, now: u64, p: Packet) {
         if self.cfg.gatt_role != GattRole::Peripheral {
@@ -630,7 +510,7 @@ impl Session {
         let body = asm.join();
         self.hello_assembly = None;
         let Ok((ct, content)) = frame::unwrap_body(&body) else {
-            self.ctrl_q.push_back(frame::encode_v2(frame::T_NACK, HELLO_TID, 0, 0, &[]));
+            self.ctrl_q.push_back(frame::encode(frame::T_NACK, HELLO_TID, 0, 0, &[]));
             return;
         };
         let msg: Value = if ct == frame::CT_JSON { serde_json::from_slice(content).unwrap_or(Value::Null) } else { Value::Null };
@@ -638,7 +518,7 @@ impl Session {
         if msg.get("type").and_then(Value::as_str) != Some("hello") || nonce.len() < 8 {
             return;
         }
-        let ack = frame::encode_v2(frame::T_ACK, HELLO_TID, 0, 0, &[]);
+        let ack = frame::encode(frame::T_ACK, HELLO_TID, 0, 0, &[]);
         if nonce == self.peer_nonce {
             self.ctrl_q.push_back(ack); // retransmission of the hello we already answered
             return;
@@ -648,7 +528,7 @@ impl Session {
         }
         self.links += 1;
         self.ctrl_q.push_back(ack);
-        self.on_hello(&msg, content, frame::V2);
+        self.on_hello(&msg, content);
     }
 
     fn reset_link(&mut self, now: u64) {
@@ -658,7 +538,6 @@ impl Session {
         self.keys = None;
         self.channel = None;
         self.sealing = false;
-        self.mode = Mode::Undecided;
         self.state = State::AwaitHello { started: now };
         self.peer = Value::Null;
         self.peer_nonce.clear();
@@ -667,8 +546,7 @@ impl Session {
         self.data_q.clear();
         self.unacked.clear();
         self.next_seq = 1;
-        self.v1_assemblies.clear();
-        self.v2_assemblies.clear();
+        self.assemblies.clear();
         self.crc_failures.clear();
         self.done.clear();
         self.expected = 1;
@@ -682,14 +560,14 @@ impl Session {
             self.on_hello_packet(now, p);
             return;
         }
-        let ack = frame::encode_v2(frame::T_ACK, p.tid, 0, 0, &[]);
+        let ack = frame::encode(frame::T_ACK, p.tid, 0, 0, &[]);
         if self.done.contains(&p.tid) {
             if p.index == 0 || p.index + 1 == p.total {
                 self.ctrl_q.push_back(ack);
             }
             return;
         }
-        let asm = self.v2_assemblies.entry(p.tid).or_insert_with(|| Assembly::new(p.total, now));
+        let asm = self.assemblies.entry(p.tid).or_insert_with(|| Assembly::new(p.total, now));
         if asm.total != p.total {
             *asm = Assembly::new(p.total, now);
         }
@@ -699,14 +577,14 @@ impl Session {
             if last && now.saturating_sub(asm.last_nack) >= NACK_MIN_INTERVAL_MS && asm.nacks < MAX_NACKS {
                 asm.last_nack = now;
                 asm.nacks += 1;
-                let room = self.tx_packet.saturating_sub(frame::V2_HEADER) / 2;
+                let room = self.tx_packet.saturating_sub(frame::HEADER) / 2;
                 let data: Vec<u8> = asm.missing(room).iter().flat_map(|i| i.to_be_bytes()).collect();
-                self.ctrl_q.push_back(frame::encode_v2(frame::T_NACK, p.tid, 0, 0, &data));
+                self.ctrl_q.push_back(frame::encode(frame::T_NACK, p.tid, 0, 0, &data));
             }
             return;
         }
         let body = asm.join();
-        self.v2_assemblies.remove(&p.tid);
+        self.assemblies.remove(&p.tid);
         let Some(ahead) = tid_ahead(self.expected, p.tid) else {
             self.ctrl_q.push_back(ack); // an old message again: already dealt with
             return;
@@ -723,7 +601,7 @@ impl Session {
                 let fails = self.crc_failures.entry(p.tid).or_insert(0);
                 *fails += 1;
                 if *fails <= 1 {
-                    self.ctrl_q.push_back(frame::encode_v2(frame::T_NACK, p.tid, 0, 0, &[]));
+                    self.ctrl_q.push_back(frame::encode(frame::T_NACK, p.tid, 0, 0, &[]));
                 } else {
                     self.crc_failures.remove(&p.tid);
                     self.ctrl_q.push_back(ack);
@@ -755,7 +633,7 @@ impl Session {
     fn deliver_in_order(&mut self, now: u64, seq: u64, ct: u8, content: Vec<u8>) {
         if seq == self.expected {
             self.expected += 1;
-            self.deliver_v2(now, ct, content);
+            self.deliver(now, ct, content);
             self.drain_held();
         } else {
             self.held.insert(seq, (now, ct, content));
@@ -765,11 +643,11 @@ impl Session {
     fn drain_held(&mut self) {
         while let Some((at, ct, content)) = self.held.remove(&self.expected) {
             self.expected += 1;
-            self.deliver_v2(at, ct, content);
+            self.deliver(at, ct, content);
         }
     }
 
-    fn deliver_v2(&mut self, now: u64, ct: u8, content: Vec<u8>) {
+    fn deliver(&mut self, now: u64, ct: u8, content: Vec<u8>) {
         if ct == frame::CT_HANDSHAKE {
             self.on_handshake(now, &content);
             return;
@@ -781,23 +659,19 @@ impl Session {
             other => Err(format!("unknown content type {other}")),
         };
         match decoded {
-            Ok((json, image)) => self.on_message(now, json, image, frame::V2),
+            Ok((json, image)) => self.on_message(now, json, image),
             Err(e) => self.info(json!({"event": "bad_message", "error": e})),
         }
     }
 
     // ── Session layer ──────────────────────────────────────────────────────
 
-    fn on_message(&mut self, now: u64, json_bytes: Vec<u8>, image: Option<Vec<u8>>, framing: u8) {
+    fn on_message(&mut self, now: u64, json_bytes: Vec<u8>, image: Option<Vec<u8>>) {
         let parsed: Option<Value> = serde_json::from_slice(&json_bytes).ok();
         let mtype = parsed.as_ref().and_then(|v| v.get("type")).and_then(Value::as_str).unwrap_or("").to_string();
 
         if self.state == State::Ready {
             if matches!(mtype.as_str(), "hello" | "hello_ack" | "auth_fail") {
-                return;
-            }
-            if self.mode == Mode::V1 && mtype == "pong" {
-                self.on_pong(now);
                 return;
             }
             self.events.push_back(Event::Message { json: json_bytes, image });
@@ -806,32 +680,13 @@ impl Session {
 
         let msg = parsed.unwrap_or(Value::Null);
         match self.state.clone() {
-            State::AwaitHelloAck { hello_id, .. } => {
-                if mtype == "hello_ack" {
-                    self.on_hello_ack(&msg, &json_bytes);
-                } else if self.cfg.allow_v1
-                    && mtype == "error"
-                    && msg.get("messageId").and_then(Value::as_str) == Some(hello_id.as_str())
-                {
-                    self.become_ready_v1("peer does not know hello");
-                }
-            }
+            State::AwaitHelloAck { .. } if mtype == "hello_ack" => self.on_hello_ack(&msg, &json_bytes),
             State::AwaitAnswer | State::AwaitCode if mtype == "auth_fail" => {
                 let reason = msg.get("reason").and_then(Value::as_str).unwrap_or("rejected").to_string();
                 if msg.get("retry").and_then(Value::as_bool).unwrap_or(false) {
                     self.ask_code(&reason);
                 } else {
                     self.fail(&reason);
-                }
-            }
-            State::AwaitHello { .. } => {
-                if mtype == "hello" {
-                    self.on_hello(&msg, &json_bytes, framing);
-                } else if self.cfg.allow_v1 && framing == frame::V1 && !self.cfg.auth_required {
-                    self.become_ready_v1("peer sent no hello");
-                    self.events.push_back(Event::Message { json: json_bytes, image });
-                } else {
-                    self.info(json!({"event": "protocol_error", "error": "expected hello", "got": mtype}));
                 }
             }
             State::AwaitConfirm { by_code } if mtype == "auth_fail" => {
@@ -865,15 +720,6 @@ impl Session {
 
     fn on_hello_ack(&mut self, msg: &Value, raw: &[u8]) {
         self.adopt_peer(msg);
-        self.mode = Mode::V2;
-        if !self.secure() {
-            if msg.get("auth").and_then(Value::as_str) == Some("required") {
-                self.fail("pairing_not_supported");
-            } else {
-                self.become_ready();
-            }
-            return;
-        }
         if msg.get("secure").and_then(Value::as_u64) != Some(SECURE_VERSION) {
             self.fail("peer_too_old");
             return;
@@ -904,26 +750,17 @@ impl Session {
         self.state = State::AwaitAnswer;
     }
 
-    fn on_hello(&mut self, msg: &Value, raw: &[u8], framing: u8) {
+    fn on_hello(&mut self, msg: &Value, raw: &[u8]) {
         self.adopt_peer(msg);
         let known = self.stored_key().is_some();
         let mut ack = self.identity("hello_ack");
         if let Some(id) = msg.get("messageId") {
             ack.insert("messageId".into(), id.clone());
         }
-        ack.insert("auth".into(), json!(if self.secure() { "required" } else { "none" }));
+        ack.insert("auth".into(), json!("required"));
         ack.insert("known".into(), json!(known));
         let text = Value::Object(ack).to_string();
-        if framing == frame::V1 {
-            self.queue_v1(text.as_bytes(), self.cfg.handshake_packet);
-        } else {
-            self.queue_v2(frame::CT_JSON, text.as_bytes(), self.cfg.handshake_packet);
-        }
-        self.mode = Mode::V2;
-        if !self.secure() {
-            self.become_ready();
-            return;
-        }
+        self.queue(frame::CT_JSON, text.as_bytes(), self.cfg.handshake_packet);
         if msg.get("secure").and_then(Value::as_u64) != Some(SECURE_VERSION) {
             self.fail("peer_too_old");
             return;
@@ -1016,7 +853,7 @@ impl Session {
 
     fn reject_auth(&mut self, reason: &str, retry: bool) {
         let msg = json!({"type": "auth_fail", "reason": reason, "retry": retry});
-        self.queue_v2(frame::CT_JSON, msg.to_string().as_bytes(), self.cfg.handshake_packet);
+        self.queue(frame::CT_JSON, msg.to_string().as_bytes(), self.cfg.handshake_packet);
     }
 
     fn finish_auth(&mut self, keys: &Keys, by_code: bool) {
@@ -1059,22 +896,13 @@ impl Session {
         m.insert("deviceName".into(), json!(self.cfg.device_name));
         m.insert("maxPacket".into(), json!(self.cfg.max_packet));
         m.insert("nonce".into(), json!(secure::to_hex(&self.nonce)));
-        if self.secure() {
-            m.insert("secure".into(), json!(SECURE_VERSION));
-        }
+        m.insert("secure".into(), json!(SECURE_VERSION));
         m
     }
 
     fn become_ready(&mut self) {
         self.state = State::Ready;
-        self.info(json!({"event": "ready", "protocol": 2, "encrypted": self.sealing, "maxPacket": self.tx_packet, "peer": self.peer}));
-    }
-
-    fn become_ready_v1(&mut self, why: &str) {
-        self.mode = Mode::V1;
-        self.state = State::Ready;
-        self.tx_packet = self.cfg.max_packet;
-        self.info(json!({"event": "ready", "protocol": 1, "encrypted": false, "maxPacket": self.tx_packet, "peer": Value::Null, "reason": why}));
+        self.info(json!({"event": "ready", "protocol": PROTOCOL_VERSION, "encrypted": self.sealing, "maxPacket": self.tx_packet, "peer": self.peer}));
     }
 
     fn fail(&mut self, reason: &str) {
@@ -1101,36 +929,27 @@ impl Session {
 
     // ── Transmit queues ────────────────────────────────────────────────────
 
-    fn queue_v1(&mut self, payload: &[u8], packet: usize) {
-        let tid = self.next_v1_tid;
-        self.next_v1_tid = if tid == 0xFFFF { 1 } else { tid + 1 };
-        match frame::split_v1(tid, payload, packet) {
-            Ok(packets) => self.data_q.extend(packets.into_iter().map(TxItem::Raw)),
-            Err(e) => self.info(json!({"event": "send_failed", "error": e})),
-        }
-    }
-
     fn queue_step(&mut self, step: u8, data: &[u8]) {
         let mut content = vec![step];
         content.extend_from_slice(data);
-        self.queue_v2(frame::CT_HANDSHAKE, &content, self.tx_packet);
+        self.queue(frame::CT_HANDSHAKE, &content, self.tx_packet);
     }
 
-    fn queue_v2(&mut self, content_type: u8, content: &[u8], packet: usize) {
+    fn queue(&mut self, content_type: u8, content: &[u8], packet: usize) {
         let seq = self.next_seq;
         self.next_seq += 1;
         match self.channel.as_ref().filter(|_| self.sealing) {
             Some(channel) => {
                 let sealed = channel.seal(seq, content_type, content);
-                self.queue_v2_tid(tid_of(seq), frame::CT_SEALED, &sealed, packet);
+                self.queue_tid(tid_of(seq), frame::CT_SEALED, &sealed, packet);
             }
-            None => self.queue_v2_tid(tid_of(seq), content_type, content, packet),
+            None => self.queue_tid(tid_of(seq), content_type, content, packet),
         }
     }
 
-    fn queue_v2_tid(&mut self, tid: u16, content_type: u8, content: &[u8], packet: usize) {
+    fn queue_tid(&mut self, tid: u16, content_type: u8, content: &[u8], packet: usize) {
         let body = frame::wrap_body(content_type, content);
-        match frame::split_v2(tid, &body, packet) {
+        match frame::split(tid, &body, packet) {
             Ok(packets) => {
                 while self.unacked.len() >= MAX_UNACKED {
                     let old = self.unacked[0].tid;
@@ -1138,7 +957,7 @@ impl Session {
                     self.info(json!({"event": "send_failed", "tid": old, "error": "too many unacknowledged messages"}));
                 }
                 for idx in 0..packets.len() {
-                    self.data_q.push_back(TxItem::Ref(tid, idx));
+                    self.data_q.push_back(TxItem(tid, idx));
                 }
                 self.unacked.push(Outgoing { tid, queued: packets.len(), packets, last_polled: None, resends: 0 });
             }
@@ -1148,6 +967,6 @@ impl Session {
 
     fn drop_outgoing(&mut self, tid: u16) {
         self.unacked.retain(|o| o.tid != tid);
-        self.data_q.retain(|item| !matches!(item, TxItem::Ref(t, _) if *t == tid));
+        self.data_q.retain(|item| !matches!(item, TxItem(t, _) if *t == tid));
     }
 }

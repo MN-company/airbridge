@@ -3,8 +3,9 @@
 Wire format and behaviour of the link between a **bridge** (the phone: owns the
 API key and calls the AI service) and a **client** (the desktop). The reference
 implementation is the Rust crate in [`/protocol`](../protocol), compiled to
-WebAssembly and used unchanged by the desktop app (`desktop/airbridge_core.py`)
-and by the iPhone bridge page (`docs/bridge/protocol.js`).
+WebAssembly for the desktop app (`desktop/airbridge_core.py`) and the iPhone
+bridge page (`docs/bridge/protocol.js`), and to a native library for the Android
+app (`protocol/jni`, `CoreSession.kt`).
 
 Status: implemented and covered by automated tests (`cargo test`,
 `tests/e2e`). See "What is verified" at the end for what has and has not been
@@ -22,8 +23,8 @@ maximum packet size. Two BLE GATT layouts are defined.
 | Service | `8e7f1f10-6c7a-4a89-b2e8-4e20f4f31c01` | `8e7f1f10-6c7a-4a89-b2e8-4e20f4f31c11` |
 | Central → peripheral (write) | `…1c02` | `…1c12` |
 | Peripheral → central (notify) | `…1c03` | `…1c13` |
-| Legacy (protocol 1) peers | yes | no |
-| Pairing | none | required |
+| Pairing and encryption | required | required |
+| The 6-digit code is shown on | the phone | the desktop |
 
 Layout B exists because iOS gives a web page the central role only. The
 logical roles (bridge / client) are independent of the GATT roles.
@@ -46,9 +47,6 @@ ver(1) = 2 | type(1) | tid(2) | index(2) | total(2) | data(…)
 
 `tid` starts at 1 for each direction and wraps 65535 → 1. `tid` 0 is reserved
 for `hello`.
-
-Protocol 1 packets (`1 | tid(2) | index(2) | total(2) | data`, plus the binary
-ping `FE FD type ts(4) status`) are still understood, see §6.
 
 ## 3. Message body
 
@@ -94,11 +92,11 @@ The **GATT central speaks first**.
 ```
 central    → hello      {type, protocol: 2, role, app, appVersion, caps[],
                          deviceId, deviceName, maxPacket, nonce, secure, messageId, …}
-peripheral → hello_ack  {same fields, auth: "none" | "required", known: bool}
+peripheral → hello_ack  {same fields, auth: "required", known: bool}
 ```
 
 - `hello` always travels with `tid` 0 and in packets of `handshakePacket`
-  bytes (20 in layout B), because the real MTU is not known yet.
+  bytes (20), because the real MTU is not known yet.
 - After the handshake each side sends packets of `min(own maxPacket, peer maxPacket)`.
 - A `hello` with a new nonce on an already established link resets the
   peripheral's state for that link. This lets a long-running desktop survive
@@ -107,25 +105,20 @@ peripheral → hello_ack  {same fields, auth: "none" | "required", known: bool}
   announces `images, web_search, thinking, cancel, partial_delta`; the client
   must not send requests for anything else (for example `containers`).
 
-If `auth` is `none` the link is ready after `hello_ack`.
+The link is ready only after the key agreement of §7.
 
-## 6. Compatibility with 0.2.x (protocol 1)
+## 6. Protocol 1
 
-Only in layout A.
+Protocol 1 (Android app and desktop 0.2.x) was in clear. Since 3.1 it is not
+spoken any more, in either direction: falling back to it would let anyone in
+range switch the encryption off. An old app does not answer the `hello`; after
+15 s the desktop asks to update it.
 
-- A v2 central sends its `hello` in protocol 1 framing. A 0.2.x bridge
-  answers `{"type":"error", …}` for the unknown type (or stays silent for
-  2 s): the central then continues in protocol 1.
-- A v2 peripheral without pairing that receives a non-`hello` protocol 1
-  message first treats the peer as 0.2.x.
+## 7. Pairing and encryption
 
-Protocol 1 has no ACK/NACK, no ordering and no pairing; the application
-messages are the same.
-
-## 7. Pairing and encryption (layout B)
-
-Layout B is always encrypted end to end, between the page on the phone and the
-desktop program. Layout A (Android 0.2.x) has neither pairing nor encryption.
+Both layouts are always encrypted end to end, between the app or page on the
+phone and the desktop program. The GATT peripheral shows the code, the central
+types it.
 
 Building blocks: ristretto255 (Curve25519), ML-KEM-768 (FIPS 203), CPace
 (draft-irtf-cfrg-cpace-14, ristretto255 + SHA-512, initiator/responder),
@@ -144,7 +137,7 @@ its length. The steps travel as content type 3, `step(1) | data`:
 | 3 confirm | central → peripheral | `tag(32)` |
 
 - **Method 1, code** (first time): the points are CPace, password = the 6-digit
-  code shown on the computer, `sid = H`.
+  code, `sid = H`.
 - **Method 2, key** (afterwards): the points are plain Diffie-Hellman on
   ristretto255; the stored pairing key enters the derivation.
 
@@ -165,6 +158,8 @@ What it gives:
   both Curve25519 and ML-KEM fall;
 - recorded traffic does not allow testing codes; an active attacker has one
   guess per attempt. Three attempts close pairing for 30 s and the code changes.
+  The Android app, which serves several computers, shows a new code at most
+  every 30 s until somebody pairs, however often they reconnect.
 
 What it does not give: the pairing itself resists an attacker who is present
 *at that moment* with a quantum computer only as far as Curve25519 does; ACK, NACK
@@ -202,12 +197,12 @@ The API key is never part of any message.
 
 | Check | Result |
 |---|---|
-| Protocol core unit and integration tests, including lossy links, 0.2.x fallback, pairing, reload, encryption, official CPace vectors, code guessing, forged and replayed messages (`cargo test`) | pass |
+| Protocol core unit and integration tests, including lossy links, both layouts, pairing, reload, encryption, official CPace vectors, code guessing, forged and replayed messages (`cargo test`) | pass |
 | Real bridge page in Chromium ↔ real desktop client over a simulated lossy link, mocked AI services (`tests/e2e`) | pass |
+| Android link code with its native core against a computer (`ClientLinkTest.kt`), and the real desktop client against a simulated Android phone (`tests/test_android_link.py`) | pass |
 | Desktop interface driven by a fake phone (`tests/ui`) on Linux, macOS and Windows | pass |
 | Text reading, system-wide shortcuts and focus on macOS and Windows (`tests/system`) | pass, see the note |
 | Real Bluetooth: macOS desktop 2.1 ↔ iPhone in Bluefy, with a real key | works, confirmed by the user on 2026-12-28 |
 | The same with desktop 3.0 and later, encrypted | **not run yet** |
 | Real Bluetooth: Windows desktop ↔ iPhone | **not run yet** |
-| Real Bluetooth: desktop ↔ Android app 0.2.4 | **not run yet** (simulated only) |
-| Android app speaking protocol 2 | not implemented: the Android app stays on 0.2.4 / protocol 1 |
+| Real Bluetooth: desktop ↔ Android app 3.1 | **not run yet**: no Android phone was available |

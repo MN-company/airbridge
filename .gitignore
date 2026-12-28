@@ -35,3 +35,6 @@ node_modules/
 desktop/settings.json
 desktop/settings.json.tmp
 tests/e2e/package*.json
+
+protocol/jni/target/
+android/**/src/main/jniLibs/

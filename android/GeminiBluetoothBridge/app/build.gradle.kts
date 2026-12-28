@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.geminibridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.2.4"
+        versionCode = 7
+        versionName = "3.1.0"
     }
 
     buildTypes {
@@ -38,6 +38,13 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests.all {
+            // scripts/build_android_core.sh host
+            it.systemProperty("java.library.path", rootDir.resolve("../../protocol/jni/target/release").path)
+        }
     }
 }
 

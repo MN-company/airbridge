@@ -89,13 +89,29 @@ def scenario(app, res):
     shot(app, "2-codice.png")
     c.sink({"type": "paired", "peer_id": "web-1", "key": "ab" * 32, "name": "iPhone di prova"})
     c.sink({"type": "pairing_closed"})
-    c.sink({"type": "connected", "device": "iPhone di prova", "address": "", "max_packet_size": 180, "bridge": "iphone", "protocol": 2, "caps": CAPS, "default_model": ""})
+    c.sink({"type": "connected", "device": "iPhone di prova", "address": "", "max_packet_size": 180, "bridge": "iphone", "protocol": 2, "encrypted": True, "caps": CAPS, "default_model": ""})
     c.sink({"type": "incoming", "message": {"type": "bridge_info", "messageId": "bridge-info", "provider": "OpenRouter", "defaultModel": "~deepseek/deepseek-flash-latest", "models": ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest"]}})
     pump(app)
     assert app._pairing_dialog is None and saved()["paired_bridges"]["web-1"]["name"] == "iPhone di prova"
     assert app._model_options == ["Scelto sul telefono", "~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest"]
     assert app._status_label.cget("text") == "deepseek-flash-latest", app._status_label.cget("text")
     shot(app, "3-vuota.png")
+
+    # ── Android: the phone shows the code, it is typed here ──
+    c.sink({"type": "pairing_code_needed", "peer": "Pixel 9", "problem": "Codice sbagliato, riprova."})
+    pump(app)
+    entry = next(w for w in app._pairing_dialog.winfo_children() if w.winfo_class() == "Frame" and hasattr(w, "insert"))
+    entry.insert(0, "428 913")
+    pump(app)
+    shot(app, "2b-codice-android.png")
+    entry._entry.focus_force()
+    pump(app)
+    entry._entry.event_generate("<Return>")
+    pump(app)
+    assert ("submit_pairing_code", ("428913",), {}) in c.calls, c.calls[-3:]
+    c.sink({"type": "pairing_closed"})
+    pump(app)
+    assert app._pairing_dialog is None
 
     # ── chat ──
     app.prompt_entry.insert("1.0", "Come funziona il Bluetooth LE?")

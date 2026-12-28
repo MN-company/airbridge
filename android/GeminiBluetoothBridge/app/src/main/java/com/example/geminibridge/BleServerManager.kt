@@ -19,15 +19,14 @@ import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.os.Build
 import android.os.ParcelUuid
-import java.io.ByteArrayOutputStream
-import java.util.zip.GZIPOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.withTimeoutOrNull
 
 @SuppressLint("MissingPermission")
 class BleServerManager(
@@ -36,19 +35,26 @@ class BleServerManager(
     private val onPromptJson: suspend (String, String) -> Unit,
     private val onLog: (String) -> Unit,
     private val onBridgeStatus: (String) -> Unit,
+    private val identity: () -> BridgeIdentity,
+    private val storePairing: (String, String, String) -> Unit,
+    private val onPairingCode: (String, String, String?) -> Unit,
 ) {
-    private val jsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
     private val appContext = context.applicationContext
     private val bluetoothManager =
         appContext.getSystemService(BluetoothManager::class.java)
     private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager?.adapter
 
-    private val frameAssemblersByDevice = ConcurrentHashMap<String, BleFrameAssembler>()
-    private val transportIds = TransportIdGenerator()
+    private val links = ConcurrentHashMap<String, ClientLink>()
+    private val pairingCodes = PairingCodes()
 
     private val mtuByDevice = ConcurrentHashMap<String, Int>()
     private val connectedDevices = ConcurrentHashMap<String, BluetoothDevice>()
-    private val sendMutexByDevice = ConcurrentHashMap<String, Mutex>()
+
+    /** Android takes one notification at a time, whoever it is for. */
+    private val notifyMutex = Mutex()
+
+    @Volatile
+    private var notificationSent: CompletableDeferred<Unit>? = null
 
     private var gattServer: BluetoothGattServer? = null
     private var notifyCharacteristic: BluetoothGattCharacteristic? = null
@@ -65,11 +71,9 @@ class BleServerManager(
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     connectedDevices[device.address] = device
-                    sendMutexByDevice.putIfAbsent(device.address, Mutex())
                     lastActiveDeviceAddress = device.address
                     onLog("BLE connected: ${device.address}")
                     requestLowLatencyPhy(device)
-                    onBridgeStatus("Connected clients: ${connectedDevices.size}")
                 }
 
                 BluetoothProfile.STATE_DISCONNECTED -> {
@@ -78,11 +82,11 @@ class BleServerManager(
                         lastActiveDeviceAddress = connectedDevices.keys.firstOrNull()
                     }
                     mtuByDevice.remove(device.address)
-                    frameAssemblersByDevice.remove(device.address)
-                    sendMutexByDevice.remove(device.address)
+                    links.remove(device.address)?.close()
+                    onPairingCode(device.address, "", null)
                     onLog("BLE disconnected: ${device.address}")
                     if (connectedDevices.isNotEmpty()) {
-                        onBridgeStatus("Connected clients: ${connectedDevices.size}")
+                        reportLinks()
                     } else if (advertisingActive) {
                         onBridgeStatus("Advertising BLE bridge")
                     } else {
@@ -99,6 +103,10 @@ class BleServerManager(
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
             mtuByDevice[device.address] = mtu
             onLog("MTU changed (${device.address}): $mtu")
+        }
+
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            notificationSent?.complete(Unit)
         }
 
         override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
@@ -142,53 +150,8 @@ class BleServerManager(
         ) {
             try {
                 if (characteristic.uuid == BleConstants.writeCharUuid) {
-                    // Handle compact binary ping (8 bytes) — respond immediately with binary pong
-                    if (BleConstants.isBinaryFrame(value) && BleConstants.parseBinaryFrameType(value) == BleConstants.binaryPingType) {
-                        val pong = BleConstants.buildBinaryPong(System.currentTimeMillis())
-                        scope.launch { sendRawBytes(pong, device.address) }
-                        if (responseNeeded) gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                        return
-                    }
-                    val frame = BleFrameCodec.decodeFrame(value)
-                    if (frame == null) {
-                        onLog("Received invalid BLE frame")
-                    } else {
-                        val assembler = frameAssemblersByDevice.getOrPut(device.address) { BleFrameAssembler() }
-                        val payload = assembler.addFrame(frame)
-                        if (payload != null) {
-                            lastActiveDeviceAddress = device.address
-                            val json = if (BinaryPromptBundle.isPromptBundle(payload)) {
-                                try {
-                                    BinaryPromptBundle.decodeToJson(payload, jsonParser)
-                                } catch (e: Exception) {
-                                    onLog("Prompt bundle decode failed: ${e.message}")
-                                    ""
-                                }
-                            } else if (
-                                payload.size >= 3 &&
-                                payload[0] == 'g'.code.toByte() &&
-                                payload[1] == 'z'.code.toByte() &&
-                                payload[2] == 1.toByte()
-                            ) {
-                                onLog("Decompressing payload (${payload.size} bytes)")
-                                try {
-                                    java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(payload, 3, payload.size - 3)).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                                } catch (e: Exception) {
-                                    onLog("Decompression failed: ${e.message}")
-                                    ""
-                                }
-                            } else {
-                                payload.toString(Charsets.UTF_8)
-                            }
-
-                            if (json.isNotEmpty()) {
-                                onLog("Received request JSON (${json.length} chars) from ${device.address}")
-                                scope.launch {
-                                    onPromptJson(json, device.address)
-                                }
-                            }
-                        }
-                    }
+                    lastActiveDeviceAddress = device.address
+                    links.computeIfAbsent(device.address) { newLink(device) }.receive(value)
                 }
 
                 if (responseNeeded) {
@@ -249,10 +212,12 @@ class BleServerManager(
         gattServer = null
         notifyCharacteristic = null
         lastActiveDeviceAddress = null
+        links.keys.toList().forEach { address ->
+            links.remove(address)?.close()
+            onPairingCode(address, "", null)
+        }
         connectedDevices.clear()
         mtuByDevice.clear()
-        frameAssemblersByDevice.clear()
-        sendMutexByDevice.clear()
         onBridgeStatus("BLE bridge stopped")
     }
 
@@ -286,72 +251,63 @@ class BleServerManager(
         return startAdvertisingInternal(advertiser)
     }
 
-    suspend fun sendJson(
-        jsonMessage: String,
-        targetAddress: String? = null,
-        highPriority: Boolean = false,
-    ) {
-        val device = if (!targetAddress.isNullOrBlank()) {
-            connectedDevices[targetAddress]
-        } else {
-            val active = lastActiveDeviceAddress?.let { connectedDevices[it] }
-            active ?: connectedDevices.values.firstOrNull()
-        } ?: throw IllegalStateException("No connected BLE central device")
-
-        val sendLock = sendMutexByDevice.getOrPut(device.address) { Mutex() }
-        sendLock.withLock {
-            val mtu = mtuByDevice[device.address] ?: BleConstants.defaultAttMtu
-            val mtuPayloadMax = maxOf(BleConstants.defaultMaxPacketSize, mtu - 3)
-            val maxPacketSize = minOf(BleConstants.maxGattAttributeValueBytes, mtuPayloadMax)
-            val transportId = transportIds.next()
-            val payloadBytes = encodeTransportPayload(jsonMessage.toByteArray(Charsets.UTF_8))
-
-            val packets = BleFrameCodec.encodeMessage(
-                transportId = transportId,
-                payload = payloadBytes,
-                maxPacketSize = maxPacketSize,
-            )
-
-            val multiClient = connectedDevices.size > 1
-            val throttleEvery = when {
-                highPriority || packets.size <= 12 -> 0
-                multiClient && packets.size > 140 -> 6
-                multiClient -> 4
-                packets.size > 180 -> 14
-                packets.size > 90 -> 10
-                else -> 6
-            }
-            val throttleDelayMs = when {
-                highPriority || throttleEvery == 0 -> 0L
-                multiClient -> 1L
-                else -> 1L
-            }
-
-            packets.forEachIndexed { idx, packet ->
-                val notified = notifyPacket(device, packet)
-                if (!notified) {
-                    throw IllegalStateException("Failed to notify BLE packet")
-                }
-                if (throttleEvery > 0 && (idx + 1) % throttleEvery == 0) {
-                    if (throttleDelayMs > 0L) {
-                        delay(throttleDelayMs)
-                    } else {
-                        yield()
-                    }
-                }
-            }
-        }
+    /** Queues a message. [droppable]: skip it if the link is behind. */
+    fun sendJson(jsonMessage: String, targetAddress: String? = null, droppable: Boolean = false) {
+        val address = targetAddress?.takeIf { it.isNotBlank() } ?: lastActiveDeviceAddress
+        val link = address?.let { links[it] } ?: throw IllegalStateException("No connected BLE central device")
+        link.sendJson(jsonMessage, droppable)
     }
 
-    suspend fun sendRawBytes(rawPacket: ByteArray, targetAddress: String? = null) {
-        val device = if (!targetAddress.isNullOrBlank()) {
-            connectedDevices[targetAddress]
-        } else {
-            val active = lastActiveDeviceAddress?.let { connectedDevices[it] }
-            active ?: connectedDevices.values.firstOrNull()
-        } ?: return
-        val sendLock = sendMutexByDevice.getOrPut(device.address) { Mutex() }
-        sendLock.withLock { notifyPacket(device, rawPacket) }
+    private fun newLink(device: BluetoothDevice): ClientLink {
+        val mtuPayload = (mtuByDevice[device.address] ?: BleConstants.defaultAttMtu) - 3
+        return ClientLink(
+            identity = identity(),
+            maxPacket = mtuPayload.coerceIn(BleConstants.defaultMaxPacketSize, BleConstants.maxGattAttributeValueBytes),
+            scope = scope,
+            codes = pairingCodes,
+            write = { packet -> sendPacket(device, packet) },
+            events = object : ClientLink.Events {
+                override fun onMessage(json: String) {
+                    scope.launch { onPromptJson(json, device.address) }
+                }
+
+                override fun onReady(computer: String) {
+                    onLog("Link encrypted and verified: $computer (${device.address})")
+                    reportLinks()
+                }
+
+                override fun onPaired(computerId: String, computer: String, key: String) =
+                    storePairing(computerId, computer, key)
+
+                override fun onCode(computer: String, code: String?) {
+                    onPairingCode(device.address, computer, code)
+                    if (code != null) onBridgeStatus("$computer vuole collegarsi: apri l'app per il codice")
+                }
+
+                override fun onRefused(reason: String) {
+                    onLog("Computer refused (${device.address}): $reason")
+                    scope.launch {
+                        delay(REFUSAL_GRACE_MS) // let the reason reach the computer
+                        gattServer?.cancelConnection(device)
+                    }
+                }
+
+                override fun onNote(text: String) = onLog(text)
+            },
+        )
+    }
+
+    private fun reportLinks() {
+        val ready = links.values.count { it.ready }
+        onBridgeStatus(if (ready == 0) "In attesa del codice" else "Computer collegati: $ready (cifrato)")
+    }
+
+    private suspend fun sendPacket(device: BluetoothDevice, packet: ByteArray): Boolean = notifyMutex.withLock {
+        val sent = CompletableDeferred<Unit>()
+        notificationSent = sent
+        if (!notifyPacket(device, packet)) return@withLock false
+        withTimeoutOrNull(NOTIFY_TIMEOUT_MS) { sent.await() }
+        true
     }
 
     private fun startAdvertisingInternal(advertiser: BluetoothLeAdvertiser): Result<Unit> {
@@ -391,19 +347,6 @@ class BleServerManager(
             onBridgeStatus("Starting BLE advertising...")
             advertiser.startAdvertising(settings, data, callback)
         }
-    }
-
-    private fun encodeTransportPayload(rawPayload: ByteArray): ByteArray {
-        if (rawPayload.size < 900) return rawPayload
-
-        return runCatching {
-            val output = ByteArrayOutputStream()
-            output.write('g'.code)
-            output.write('z'.code)
-            output.write(1)
-            GZIPOutputStream(output).use { it.write(rawPayload) }
-            output.toByteArray()
-        }.getOrElse { rawPayload }
     }
 
     private fun createService(): BluetoothGattService {
@@ -487,5 +430,10 @@ class BleServerManager(
             AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "FEATURE_UNSUPPORTED (5)"
             else -> "UNKNOWN ($errorCode)"
         }
+    }
+
+    private companion object {
+        const val NOTIFY_TIMEOUT_MS = 1_000L
+        const val REFUSAL_GRACE_MS = 1_500L
     }
 }

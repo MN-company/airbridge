@@ -10,6 +10,7 @@ if ! command -v gradle >/dev/null 2>&1; then
   exit 1
 fi
 
+"$ROOT_DIR/scripts/build_android_core.sh"
 cd "$ANDROID_DIR"
 gradle assembleDebug
 

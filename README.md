@@ -85,7 +85,7 @@ cross-device automation.
 
 ### Android bridge
 
-The Android app (0.2.4) still works with Google AI only.
+The Android app still works with Google AI only.
 
 - Kotlin Android app acting as the BLE server
 - Google AI integration and model discovery
@@ -180,6 +180,8 @@ size, duration and the instruction sent with each request are in the settings.
 
 ### Android
 
+Needs Gradle, the Android SDK with its NDK, and Rust.
+
 ```bash
 ./scripts/build_android_apk.sh
 ./scripts/install_android_apk.sh
@@ -192,7 +194,8 @@ size, duration and the instruction sent with each request are in the settings.
 3. Grant Bluetooth permissions and disable aggressive battery optimization if
    needed.
 4. Open the desktop client.
-5. Scan for the Android bridge, connect, and send a prompt.
+5. Menu `⋯` > `Telefono Android`: search, connect, and type on the computer the
+   6-digit code the phone shows. Later connections need no code.
 
 ### iPhone as the bridge (2.0)
 
@@ -211,10 +214,10 @@ computer: the only link is Bluetooth.
    the computer shows. Later connections need no code.
 
 Keep the page in the foreground while you use it. Messages
-between the iPhone page and the computer are end-to-end encrypted with a hybrid of
+between the phone (iPhone page or Android app) and the computer are end-to-end encrypted with a hybrid of
 Curve25519 and post-quantum ML-KEM-768; the code protects the first key exchange
-([details and limits](docs/protocol-v2.md#7-pairing-and-encryption-layout-b), not
-audited by a third party). The Android 0.2.x link is not encrypted.
+([details and limits](docs/protocol-v2.md#7-pairing-and-encryption), not
+audited by a third party). The phone app and the desktop must both be 3.1 or later.
 The library-of-documents feature is Android only.
 
 ## Useful paths

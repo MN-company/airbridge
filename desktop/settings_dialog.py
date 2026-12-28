@@ -167,7 +167,7 @@ class SettingsDialog:
         url.configure(state="readonly")
         url.pack(fill=tk.X, pady=4)
         ctk.CTkLabel(
-            side, text="La chiave resta sul telefono. Con l'iPhone i messaggi\nsono cifrati da un capo all'altro.", font=(UI_FONT, 11),
+            side, text="La chiave resta sul telefono. I messaggi via Bluetooth\nsono cifrati da un capo all'altro.", font=(UI_FONT, 11),
             text_color=UI_MUTED, justify=tk.LEFT,
         ).pack(anchor=tk.W)
 
@@ -183,23 +183,23 @@ class SettingsDialog:
             self._ghost_button(row, "Dimentica", lambda: (forget(), self._render_paired()), width=84, height=26).pack(side=tk.RIGHT)
 
         for peer_id, info in list(self._paired_bridges.items()):
-            add(f"iPhone · {info.get('name', 'iPhone')}", lambda p=peer_id: self._forget_paired(p))
-        for address in list(self._known_addresses):
-            add(f"Android · {address}", lambda a=address: self._forget_address(a))
+            kind = "Android" if info.get("bridge") == "android" else "iPhone"
+            add(f"{kind} · {info.get('name', kind)}", lambda p=peer_id: self._forget_paired(p))
 
     def _forget_paired(self, peer_id: str) -> None:
-        self._paired_bridges.pop(peer_id, None)
+        info = self._paired_bridges.pop(peer_id, None) or {}
         self.client.forget_bridge(peer_id)
         self._update_settings({"paired_bridges": self._paired_bridges})
+        if info.get("bridge") == "android":
+            self._forget_addresses()
 
-    def _forget_address(self, address: str) -> None:
-        self._known_addresses = [a for a in self._known_addresses if a != address]
-        patch: dict[str, Any] = {"known_addresses": self._known_addresses}
-        if self._last_connected_address == address:
-            self._last_connected_address = None
-            patch["last_connected_address"] = ""
-        self._update_settings(patch)
-        self.client.forget_address(address)
+    def _forget_addresses(self) -> None:
+        """Android phones are found again by address, which says not whose it is."""
+        for address in self._known_addresses:
+            self.client.forget_address(address)
+        self._known_addresses = []
+        self._last_connected_address = None
+        self._update_settings({"known_addresses": [], "last_connected_address": ""})
 
     # ── Save ──────────────────────────────────────────────────────────────
 
