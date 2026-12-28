@@ -1,6 +1,6 @@
 # AirBridge
 
-[![GitHub Pages](https://img.shields.io/badge/demo-live-2ea44f?style=for-the-badge&logo=githubpages&logoColor=white)](https://mn-company.github.io/bluetooth-gemini-chat/)
+[![GitHub Pages](https://img.shields.io/badge/demo-live-2ea44f?style=for-the-badge&logo=githubpages&logoColor=white)](https://mn-company.github.io/airbridge/)
 [![Android](https://img.shields.io/badge/Android-bridge-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/)
 [![Python](https://img.shields.io/badge/Python-desktop-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Android-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
@@ -9,10 +9,10 @@
 
 **A Bluetooth Low Energy bridge that lets your computer use any AI model through your phone: DeepSeek, Claude, GPT, Gemini and more.**
 
-> **3.0** — the interface is now just the conversation, settings fit on one
-> page, and quick replies are meant to stay out of your way. Same shortcuts and
-> behaviour on macOS and Windows. The iPhone bridge needs no app of ours
-> ([page](https://mn-company.github.io/bluetooth-gemini-chat/bridge/), opened in
+> **3.1** — messages between phone and computer are end-to-end encrypted, on
+> iPhone and Android, and one command installs the desktop app on macOS, Windows
+> and Linux. The iPhone bridge needs no app of ours
+> ([page](https://mn-company.github.io/airbridge/bridge/), opened in
 > the Bluefy browser). What has and has not been tested on real hardware is in
 > the table at the end of the [protocol spec](docs/protocol-v2.md).
 
@@ -24,9 +24,6 @@ images, PDFs, and local context.
 The result is a lightweight desktop experience where the API key stays on the
 phone, the desktop client remains simple, and AI requests can still work in
 environments where a direct desktop-to-cloud workflow is inconvenient.
-
-The repository is still named `bluetooth-gemini-chat` for compatibility with
-release links and update checks, but the project is presented as AirBridge.
 
 ## Why it exists
 
@@ -142,20 +139,20 @@ One command installs the app and opens it; the same command updates it.
 macOS and Linux:
 
 ```bash
-curl -fsSL https://mn-company.github.io/bluetooth-gemini-chat/install.sh | bash
+curl -fsSL https://mn-company.github.io/airbridge/install.sh | bash
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://mn-company.github.io/bluetooth-gemini-chat/install.ps1 | iex
+irm https://mn-company.github.io/airbridge/install.ps1 | iex
 ```
 
 Afterwards open AirBridge like any other app. It stays in the menu bar (Windows:
 near the clock) so the shortcuts work with the window closed. The app is not
 signed with a paid certificate: installed with the command it opens without
 warnings, downloaded by hand from the
-[releases page](https://github.com/MN-company/bluetooth-gemini-chat/releases) the
+[releases page](https://github.com/MN-company/airbridge/releases) the
 system asks for confirmation. After an update macOS asks again for its permissions.
 
 From the source instead (Python 3.10-3.13 with Tk): `./scripts/run_desktop.sh`, or
@@ -204,7 +201,7 @@ computer: the only link is Bluetooth.
 
 1. On the iPhone install the free browser **Bluefy** (Safari has no Web
    Bluetooth) and open
-   `https://mn-company.github.io/bluetooth-gemini-chat/bridge/`.
+   `https://mn-company.github.io/airbridge/bridge/`.
 2. Leave **OpenRouter** selected, paste a key created at
    <https://openrouter.ai/keys> and tap **Salva**. The key is stored only in
    that browser and sent only to the service you chose.

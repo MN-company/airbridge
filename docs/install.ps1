@@ -1,11 +1,11 @@
 # AirBridge: scarica l'ultima versione, la installa come app e la apre.
 # Lo stesso comando serve anche per aggiornare.
-#   irm https://mn-company.github.io/bluetooth-gemini-chat/install.ps1 | iex
+#   irm https://mn-company.github.io/airbridge/install.ps1 | iex
 # Per provarlo con un pacchetto gia' scaricato: $env:AIRBRIDGE_PACKAGE. Senza aprire: $env:AIRBRIDGE_NO_OPEN.
 & {
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'  # la barra di Windows PowerShell rallenta molto i download
-  $repo = 'MN-company/bluetooth-gemini-chat'
+  $repo = 'MN-company/airbridge'
   $target = Join-Path $env:LOCALAPPDATA 'Programs\AirBridge'
   $work = Join-Path ([IO.Path]::GetTempPath()) ('airbridge-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory $work | Out-Null

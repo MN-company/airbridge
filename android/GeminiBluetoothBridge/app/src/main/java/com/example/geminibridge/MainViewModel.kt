@@ -326,7 +326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun fetchLatestRelease(): LatestRelease {
         val request = Request.Builder()
-            .url("https://api.github.com/repos/MN-company/bluetooth-gemini-chat/releases/latest")
+            .url("https://api.github.com/repos/MN-company/airbridge/releases/latest")
             .get()
             .build()
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # AirBridge: scarica l'ultima versione, la installa come app e la apre.
 # Lo stesso comando serve anche per aggiornare.
-#   curl -fsSL https://mn-company.github.io/bluetooth-gemini-chat/install.sh | bash
+#   curl -fsSL https://mn-company.github.io/airbridge/install.sh | bash
 # Per provarlo con un pacchetto già scaricato: AIRBRIDGE_PACKAGE=file. Senza aprire: AIRBRIDGE_NO_OPEN=1.
 set -euo pipefail
 
-REPO="MN-company/bluetooth-gemini-chat"
+REPO="MN-company/airbridge"
 BUNDLE_ID="com.mncompany.airbridge"
 
 say() { printf '%s\n' "$*"; }

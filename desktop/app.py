@@ -137,8 +137,8 @@ ROLE_LABELS = {
 }
 
 APP_VERSION = "3.1.0"
-GITHUB_REPO = "MN-company/bluetooth-gemini-chat"
-SITE_URL = "https://mn-company.github.io/bluetooth-gemini-chat/"
+GITHUB_REPO = "MN-company/airbridge"
+SITE_URL = "https://mn-company.github.io/airbridge/"
 BRIDGE_PAGE_URL = f"{SITE_URL}bridge/"
 
 
