@@ -44,7 +44,8 @@ else:
             self._dnd_ready = False
 
 
-from ble_client import BleChatClient
+from settings_store import SETTINGS_VERSION, SettingsStore
+from ble_client import BleChatClient, iphone_mode_available
 from chat_sessions import ChatSessionsStore
 from context_store import ContextStore
 from pdf_context import PdfContextEngine
@@ -300,7 +301,24 @@ if _CARBON is not None:
     _CARBON.UnregisterEventHotKey.argtypes = [ctypes.c_void_p]
     _CARBON.UnregisterEventHotKey.restype = ctypes.c_int32
 
-APP_VERSION = "0.2.4"
+UI_PANEL = "#1c1c1c"
+UI_LINE = "#333333"
+UI_MUTED = "#a1a1a1"
+UI_ACCENT = "#1f538d"
+UI_OK = "#61d394"
+UI_WARN = "#ffcc66"
+UI_ERR = "#ff6b7a"
+CONNECTION_MODE_LABELS = (("auto", "Automatico"), ("android", "Android"), ("iphone", "iPhone"))
+ROLE_LABELS = {
+    "System": "Sistema",
+    "You": "Tu",
+    "Phone": "Telefono",
+    "Error": "Errore",
+    "Phone error": "Errore dal telefono",
+}
+
+APP_VERSION = "2.0.0"
+BRIDGE_PAGE_URL = "https://mn-company.github.io/bluetooth-gemini-chat/bridge/"
 GITHUB_REPO = "MN-company/bluetooth-gemini-chat"
 
 
@@ -327,7 +345,7 @@ else:
 class DesktopChatApp:
     def __init__(self) -> None:
         self.root = CTkinterDnD()
-        self.root.title("Device Bridge")
+        self.root.title("Gemini AirBridge")
         self.root.geometry("1240x780")
         self.root.minsize(300, 400)
         self._dnd_enabled = False
@@ -344,7 +362,6 @@ class DesktopChatApp:
 
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
         self.client = BleChatClient(self.events.put)
-        self.client.start()
 
         self.devices: list[dict[str, str]] = []
         self.connected = False
@@ -407,7 +424,19 @@ class DesktopChatApp:
         self._clipboard_flag_mtime = 0.0
 
         self._settings_path = Path(__file__).with_name("settings.json")
+        self._settings_store = SettingsStore(self._settings_path)
         _saved = self._load_settings()
+        self._device_id = str(_saved.get("device_id", ""))
+        self._connection_mode = str(_saved.get("connection_mode", "auto"))
+        self._known_addresses: list[str] = [str(a) for a in _saved.get("known_addresses", []) if a]
+        self._paired_bridges: dict[str, dict[str, str]] = {
+            str(k): dict(v) for k, v in _saved.get("paired_bridges", {}).items() if isinstance(v, dict)
+        }
+        self._bridge_kind = ""
+        self._bridge_protocol = 0
+        self._bridge_caps: tuple[str, ...] = ()
+        self._hosted_link_listening = False
+        self._pairing_dialog: ctk.CTkToplevel | None = None
         self.system_instructions_var = tk.StringVar(value=_saved.get("system_instructions", ""))
         self.pinned_pdf_paths: list[str] = _saved.get("pinned_pdf_paths", [])
         self._last_connected_address = str(_saved.get("last_connected_address", "")).strip() or None
@@ -491,10 +520,11 @@ class DesktopChatApp:
         self._build_ui()
         if not self._dnd_enabled:
             if platform.system().lower() == "linux":
-                self._append_log("System", "Drag & drop disabled on Linux: use the Attach/Add PDF buttons.")
+                self._append_log("System", "Trascinamento non disponibile su Linux: usa i pulsanti PDF e Appunti.")
             elif self._dnd_issue_note:
-                self._append_log("System", f"Drag & drop disabled: {self._dnd_issue_note}")
-        self.client.set_auto_reconnect(self._auto_retry_known_device)
+                self._append_log("System", f"Trascinamento non disponibile: {self._dnd_issue_note}")
+        self._start_bridge_client()
+        self._show_idle_status()
         self._start_menu_bar_icon_if_needed()
         self._apply_macos_activation_policy()
         self._refresh_sessions_list(self.active_session_id)
@@ -520,6 +550,7 @@ class DesktopChatApp:
         # Main grid setup: 2 rows (Header, Content), 2 cols (Sidebar, Chat)
         self.root.columnconfigure(1, weight=1)
         self.root.rowconfigure(1, weight=1)
+        self.root.rowconfigure(2, weight=0)
 
         # --- HEADER (Row 0, spans 2 cols originally, but we'll put it in a frame that spans) ---
         self.header_frame = ctk.CTkFrame(self.root, fg_color="transparent")
@@ -541,36 +572,44 @@ class DesktopChatApp:
         )
         self.model_combo.pack(side=tk.LEFT, padx=(0, 10))
         
-        ctk.CTkButton(header_left, text="ADD PDF", command=self.on_add_pdf, fg_color="transparent", border_width=1, hover_color="#333333", text_color="#e0e0e0", width=80).pack(side=tk.LEFT, padx=(0, 6))
-        ctk.CTkButton(header_left, text="CLIPBOARD", command=self.on_clipboard_send, fg_color="transparent", border_width=1, hover_color="#333333", text_color="#e0e0e0", width=80).pack(side=tk.LEFT, padx=(0, 6))
-        ctk.CTkButton(header_left, text="SCREENSHOT", command=self.on_quick_screenshot, fg_color="transparent", border_width=1, hover_color="#333333", text_color="#e0e0e0", width=80).pack(side=tk.LEFT, padx=(0, 6))
-        ctk.CTkButton(header_left, text="UPDATE", command=lambda: self.on_check_updates(background=False), fg_color="transparent", border_width=1, hover_color="#333333", text_color="#e0e0e0", width=70).pack(side=tk.LEFT, padx=(0, 6))
-        ctk.CTkButton(header_left, text="⚙️", command=self.on_open_settings, fg_color="transparent", border_width=1, hover_color="#333333", text_color="#e0e0e0", width=30).pack(side=tk.LEFT)
+        for label, command in (
+            ("PDF", self.on_add_pdf),
+            ("Appunti", self.on_clipboard_send),
+            ("Schermata", self.on_quick_screenshot),
+        ):
+            self._ghost_button(header_left, label, command, width=92).pack(side=tk.LEFT, padx=(0, 6))
 
-        # Header Right: Device Name / Connection info
         header_right = ctk.CTkFrame(self.header_frame, fg_color="transparent")
         header_right.grid(row=0, column=2, sticky="e")
-        
-        self.status_var = tk.StringVar(value="Not connected")
-        self.link_var = tk.StringVar(value="Link: n/a")
-        
-        status_card = ctk.CTkFrame(header_right, border_width=1, border_color="#333333", fg_color="#1c1c1c")
-        status_card.pack(side=tk.RIGHT)
-        
-        ctk.CTkLabel(status_card, textvariable=self.status_var, font=("Avenir", 12, "bold")).pack(anchor=tk.E, padx=10, pady=(6, 0))
-        ctk.CTkLabel(status_card, textvariable=self.link_var, font=("Avenir", 10), text_color="#a1a1a1").pack(anchor=tk.E, padx=10, pady=(0, 6))
+        self._ghost_button(
+            header_right, "Aggiornamenti", lambda: self.on_check_updates(background=False), width=120
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self._ghost_button(header_right, "Impostazioni", self.on_open_settings, width=120).pack(side=tk.LEFT)
 
+        # --- STATUS BAR (Row 2): one place for connection, bridge and link quality ---
+        self.status_var = tk.StringVar(value="Non collegato")
+        self.bridge_var = tk.StringVar(value="")
+        self.link_var = tk.StringVar(value="")
+        self.activity_var = tk.StringVar(value="")
+        status_bar = ctk.CTkFrame(self.root, fg_color=UI_PANEL, border_width=1, border_color=UI_LINE, corner_radius=8)
+        status_bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 10))
+        self._status_dot = ctk.CTkLabel(status_bar, text="●", text_color=UI_MUTED, font=("Avenir", 14), width=18)
+        self._status_dot.pack(side=tk.LEFT, padx=(10, 4), pady=4)
+        ctk.CTkLabel(status_bar, textvariable=self.status_var, font=("Avenir", 12, "bold")).pack(side=tk.LEFT, padx=(0, 14))
+        ctk.CTkLabel(status_bar, textvariable=self.bridge_var, font=("Avenir", 12), text_color=UI_MUTED).pack(side=tk.LEFT, padx=(0, 14))
+        ctk.CTkLabel(status_bar, textvariable=self.link_var, font=("Avenir", 12), text_color=UI_MUTED).pack(side=tk.LEFT)
+        ctk.CTkLabel(status_bar, textvariable=self.activity_var, font=("Avenir", 11), text_color=UI_MUTED).pack(side=tk.RIGHT, padx=10)
 
         # --- SIDEBAR (Row 1, Col 0) ---
         self.sidebar_frame = ctk.CTkFrame(self.root, width=310, fg_color="transparent")
-        self.sidebar_frame.grid(row=1, column=0, sticky="ns", padx=(12, 6), pady=(0, 12))
+        self.sidebar_frame.grid(row=1, column=0, sticky="ns", padx=(12, 6), pady=(0, 10))
         self.sidebar_frame.grid_propagate(False)
         
         # Chats header
         chats_header = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
         chats_header.pack(fill=tk.X, pady=(0, 6))
-        ctk.CTkLabel(chats_header, text="chats", font=("Avenir", 18)).pack(side=tk.LEFT)
-        ctk.CTkButton(chats_header, text="+", command=self.on_new_chat, width=30, fg_color="transparent", border_width=1, hover_color="#333333", text_color="#e0e0e0").pack(side=tk.RIGHT)
+        ctk.CTkLabel(chats_header, text="Chat", font=("Avenir", 16, "bold")).pack(side=tk.LEFT)
+        self._ghost_button(chats_header, "+ Nuova", self.on_new_chat, width=76, height=26).pack(side=tk.RIGHT)
 
         # Chat Search
         self.search_var = tk.StringVar()
@@ -597,9 +636,20 @@ class DesktopChatApp:
             borderwidth=1,
             relief=tk.SOLID,
             highlightthickness=0,
+            height=4,
         )
-        self.chats_list.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        self.chats_list.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
         self.chats_list.bind("<<ListboxSelect>>", self._on_session_selected)
+        self._build_button_grid(
+            self.sidebar_frame,
+            [
+                ("Rinomina", self.on_rename_chat),
+                ("Elimina", self.on_delete_chat),
+                ("Svuota memoria", self.on_clear_memory),
+            ],
+            columns=3,
+            pady=(0, 4),
+        )
 
         # --- Knowledge Base Container Panel ---
         separator = ctk.CTkFrame(self.sidebar_frame, height=1, fg_color="#2a2a2a")
@@ -607,9 +657,9 @@ class DesktopChatApp:
 
         kb_header = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
         kb_header.pack(fill=tk.X, pady=(0, 4))
-        ctk.CTkLabel(kb_header, text="📚 Libreria", font=("Avenir", 14, "bold"), text_color="#b0b0b0").pack(side=tk.LEFT)
+        ctk.CTkLabel(kb_header, text="Libreria documenti", font=("Avenir", 14, "bold")).pack(side=tk.LEFT)
         ctk.CTkButton(
-            kb_header, text="＋ Nuovo", command=self._on_create_container,
+            kb_header, text="+ Nuova", command=self._on_create_container,
             width=72, height=24, fg_color="#1f538d", hover_color="#2a6bc7",
             text_color="white", font=("Avenir", 11),
         ).pack(side=tk.RIGHT)
@@ -624,7 +674,7 @@ class DesktopChatApp:
             borderwidth=1,
             relief=tk.SOLID,
             highlightthickness=0,
-            height=5,
+            height=3,
             font=("Avenir", 12),
         )
         self.container_list.pack(fill=tk.X, pady=(0, 4))
@@ -635,66 +685,76 @@ class DesktopChatApp:
         kb_row1 = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
         kb_row1.pack(fill=tk.X, pady=(0, 3))
         ctk.CTkButton(
-            kb_row1, text="📎 Aggiungi PDF", command=self._on_add_pdf_to_container,
+            kb_row1, text="Aggiungi PDF", command=self._on_add_pdf_to_container,
             height=30, fg_color="transparent", border_width=1, border_color="#444",
             hover_color="#2a2a2a", text_color="#e0e0e0", font=("Avenir", 11),
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
         ctk.CTkButton(
-            kb_row1, text="✓ Attiva", command=self._on_activate_container,
+            kb_row1, text="Attiva", command=self._on_activate_container,
             width=68, height=30, fg_color="#1e5c1e", hover_color="#2a7a2a",
             text_color="white", font=("Avenir", 11),
         ).pack(side=tk.LEFT, padx=(0, 3))
         ctk.CTkButton(
-            kb_row1, text="📤", command=self._on_upload_container,
-            width=34, height=30, fg_color="transparent", border_width=1, border_color="#444",
-            hover_color="#2a2a2a", text_color="#d0d0d0", font=("Avenir", 13),
+            kb_row1, text="Invia", command=self._on_upload_container,
+            width=50, height=30, fg_color="transparent", border_width=1, border_color="#444",
+            hover_color="#2a2a2a", text_color="#d0d0d0", font=("Avenir", 11),
         ).pack(side=tk.LEFT)
         ctk.CTkButton(
-            kb_row1, text="☁", command=self._on_sync_remote_containers,
-            width=34, height=30, fg_color="transparent", border_width=1, border_color="#444",
-            hover_color="#2a2a2a", text_color="#d0d0d0", font=("Avenir", 13),
+            kb_row1, text="Dal telefono", command=self._on_sync_remote_containers,
+            width=84, height=30, fg_color="transparent", border_width=1, border_color="#444",
+            hover_color="#2a2a2a", text_color="#d0d0d0", font=("Avenir", 11),
         ).pack(side=tk.LEFT, padx=(3, 0))
 
         # Row 2: Active indicator + Delete
         kb_row2 = ctk.CTkFrame(self.sidebar_frame, fg_color="transparent")
         kb_row2.pack(fill=tk.X, pady=(0, 8))
         self._kb_active_label = ctk.CTkLabel(
-            kb_row2, text="nessun container attivo",
-            font=("Avenir", 10), text_color="#555555",
+            kb_row2, text="nessuna libreria attiva",
+            font=("Avenir", 11), text_color=UI_MUTED,
         )
         self._kb_active_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ctk.CTkButton(
-            kb_row2, text="🗑", command=self._on_delete_container,
-            width=30, height=24, fg_color="transparent", border_width=1, border_color="#5c1a1a",
+            kb_row2, text="Elimina", command=self._on_delete_container,
+            width=64, height=24, fg_color="transparent", border_width=1, border_color="#5c1a1a",
             hover_color="#5c1a1a", text_color="#e0e0e0", font=("Avenir", 12),
         ).pack(side=tk.RIGHT)
 
         self._refresh_container_list()
         
-        # Extra tool buttons collapsed at bottom of sidebar since sketch didn't strictly place them
-        self._build_button_grid(
-            self.sidebar_frame,
-            [
-                ("Rename", self.on_rename_chat),
-                ("Delete", self.on_delete_chat),
-                ("Scan", self.on_scan),
-                ("Connect", self.on_connect),
-                ("Disconnect", self.on_disconnect),
-                ("Clear Mem", self.on_clear_memory),
-                ("Shot+Ask", self.on_hotkey_overlay_triggered),
-                ("Clip+Ask", self.on_hotkey_clipboard_triggered),
-            ],
-            columns=2,
-            pady=(8, 8),
-        )
-        
+        # --- Phone panel: found phones and manual connection ---
+        ctk.CTkFrame(self.sidebar_frame, height=1, fg_color="#2a2a2a").pack(fill=tk.X, pady=(0, 8))
+        ctk.CTkLabel(self.sidebar_frame, text="Telefono", font=("Avenir", 14, "bold")).pack(anchor=tk.W, pady=(0, 4))
+        self.phone_hint_var = tk.StringVar(value="")
+        ctk.CTkLabel(
+            self.sidebar_frame, textvariable=self.phone_hint_var, text_color=UI_MUTED,
+            font=("Avenir", 11), wraplength=296, justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 4))
         self.devices_list = tk.Listbox(
-            self.sidebar_frame, height=3, bg="#1c1c1c", fg="#e0e0e0", selectbackground="#1f538d", activestyle=tk.NONE, borderwidth=1, relief=tk.SOLID, highlightthickness=0,
+            self.sidebar_frame, height=2, bg="#1c1c1c", fg="#e0e0e0", selectbackground="#1f538d", activestyle=tk.NONE, borderwidth=1, relief=tk.SOLID, highlightthickness=0,
         )
         self.devices_list.pack(fill=tk.X, pady=(0, 6))
         self.devices_list.bind("<Return>", self._on_devices_list_activate)
         self.devices_list.bind("<KP_Enter>", self._on_devices_list_activate)
         self.devices_list.bind("<Double-Button-1>", self._on_devices_list_activate)
+        self._build_button_grid(
+            self.sidebar_frame,
+            [
+                ("Cerca", self.on_scan),
+                ("Collega", self.on_connect),
+                ("Scollega", self.on_disconnect),
+            ],
+            columns=3,
+            pady=(0, 8),
+        )
+        self._build_button_grid(
+            self.sidebar_frame,
+            [
+                ("Schermata + domanda", self.on_hotkey_overlay_triggered),
+                ("Appunti + domanda", self.on_hotkey_clipboard_triggered),
+            ],
+            columns=2,
+            pady=(0, 6),
+        )
         self._overlay_hotkey_hint_var = tk.StringVar(value=self._overlay_hotkey_hint_text())
         ctk.CTkLabel(
             self.sidebar_frame,
@@ -706,7 +766,7 @@ class DesktopChatApp:
 
         # --- MAIN CHAT AREA (Row 1, Col 1) ---
         self.chat_area_frame = ctk.CTkFrame(self.root, fg_color="transparent")
-        self.chat_area_frame.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
+        self.chat_area_frame.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 10))
         
         # Chat card
         chat_card = ctk.CTkFrame(self.chat_area_frame, fg_color="#1e1e1e", border_width=1, border_color="#333333")
@@ -729,22 +789,24 @@ class DesktopChatApp:
         
         ctk.CTkCheckBox(
             toggles_row,
-            text="WEBSEARCH",
+            text="Ricerca web",
             variable=self.web_search_enabled,
             command=lambda: self._set_web_search_enabled(self.web_search_enabled.get()),
         ).pack(side=tk.LEFT, padx=(0, 12))
         ctk.CTkCheckBox(
             toggles_row,
-            text="THINKING",
+            text="Ragionamento",
             variable=self.thinking_enabled,
             command=lambda: self._set_thinking_enabled(self.thinking_enabled.get()),
         ).pack(side=tk.LEFT, padx=(0, 12))
         
         self.pip_enabled = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(toggles_row, text="PiP MODE", variable=self.pip_enabled, command=self._toggle_pip).pack(side=tk.LEFT)
-        
-        self.context_preview_var = tk.StringVar(value="No active attachments")
-        ctk.CTkLabel(toggles_row, textvariable=self.context_preview_var, text_color="#a1a1a1", font=("Avenir", 11)).pack(side=tk.RIGHT)
+        ctk.CTkCheckBox(toggles_row, text="Finestra compatta", variable=self.pip_enabled, command=self._toggle_pip).pack(side=tk.LEFT)
+
+        # Attachments shown as chips right above the composer
+        self.context_preview_var = tk.StringVar(value="")
+        self.chips_frame = ctk.CTkFrame(self.chat_area_frame, fg_color="transparent", height=30)
+        self.chips_frame.pack(fill=tk.X, pady=(0, 6))
 
         # Input Row
         input_row = ctk.CTkFrame(self.chat_area_frame, fg_color="transparent")
@@ -766,11 +828,11 @@ class DesktopChatApp:
         self.prompt_entry.bind("<Command-BackSpace>", self._on_clear_composer_hotkey)
         self.prompt_entry.bind("<Command-Delete>", self._on_clear_composer_hotkey)
 
-        send_btn = ctk.CTkButton(input_row, text="SEND", command=self.on_send, fg_color="#1e1e1e", border_width=1, border_color="#333333", hover_color="#333333", text_color="#e0e0e0", width=80)
+        send_btn = ctk.CTkButton(input_row, text="Invia", command=self.on_send, fg_color=UI_ACCENT, hover_color="#2a6bc7", text_color="white", width=84)
         send_btn.pack(side=tk.RIGHT, fill=tk.Y, padx=(12, 0))
         self.stop_btn = ctk.CTkButton(
             input_row,
-            text="STOP",
+            text="Ferma",
             command=self.on_stop_active_request,
             fg_color="#3a1c1c",
             border_width=1,
@@ -783,8 +845,8 @@ class DesktopChatApp:
         self.stop_btn.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
 
         # Hidden variables to preserve underlying logic
-        self.image_var = tk.StringVar(value="Image: none")
-        self.pdf_var = tk.StringVar(value="PDF: none")
+        self.image_var = tk.StringVar(value="Immagine: nessuna")
+        self.pdf_var = tk.StringVar(value="PDF: nessuno")
         self.memory_var = tk.StringVar(value="")
         
         self.root.bind("<Configure>", self._on_window_resize)
@@ -967,13 +1029,20 @@ class DesktopChatApp:
         return "break"
 
     def _load_settings(self) -> dict[str, Any]:
-        if not self._settings_path.exists():
-            return {}
-        try:
-            with self._settings_path.open("r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
+        return self._settings_store.load()
+
+    def _start_bridge_client(self) -> None:
+        """Hand identity, pairing memory and connection mode to the Bluetooth client."""
+        self.client.configure(
+            device_id=self._device_id,
+            device_name=(platform.node() or "Computer").split(".")[0][:40],
+            app_version=APP_VERSION,
+            keys={peer: info.get("key", "") for peer, info in self._paired_bridges.items() if info.get("key")},
+            known_addresses=self._known_addresses if self._auto_connect_on_start else [],
+        )
+        self.client.start()
+        self.client.set_auto_reconnect(self._auto_retry_known_device)
+        self.client.set_mode(self._connection_mode)
 
     def _parse_int_setting(self, raw: Any, default: int, low: int, high: int) -> int:
         try:
@@ -1052,16 +1121,10 @@ class DesktopChatApp:
             self._overlay_hotkey = fallback_shot
 
     def _save_settings(self, data: dict[str, Any]) -> None:
-        try:
-            with self._settings_path.open("w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-        except Exception:
-            pass
+        self._settings_store.save(data)
 
     def _update_settings(self, patch: dict[str, Any]) -> None:
-        current = self._load_settings()
-        current.update(patch)
-        self._save_settings(current)
+        self._settings_store.update(patch)
 
     def _overlay_theme_palette(self, theme: str) -> tuple[str, str]:
         theme_key = str(theme).strip().lower()
@@ -1520,7 +1583,7 @@ class DesktopChatApp:
                         "Update check failed: certificati SSL non disponibili in questo ambiente.",
                     )
                 else:
-                    self._append_log("Error", f"Update check failed: {exc}")
+                    self._append_log("Error", f"Controllo aggiornamenti non riuscito: {exc}")
             return
 
         latest_tag = str(payload.get("tag_name", "")).strip() or "unknown"
@@ -1530,21 +1593,21 @@ class DesktopChatApp:
             assets = []
         if not self._is_version_newer(latest_tag, APP_VERSION):
             if not background:
-                self._append_log("System", f"Already up to date ({APP_VERSION})")
+                self._append_log("System", f"Hai già l'ultima versione ({APP_VERSION})")
             return
 
-        self._append_log("System", f"Update available: {latest_tag} (current {APP_VERSION})")
+        self._append_log("System", f"Aggiornamento disponibile: {latest_tag} (tu hai {APP_VERSION})")
         asset = self._release_asset_for_platform(assets)
         if asset is None:
             if release_url:
-                self._append_log("System", f"Open release page: {release_url}")
+                self._append_log("System", f"Pagina della versione: {release_url}")
             return
 
         asset_name = str(asset.get("name", "update.bin")).strip() or "update.bin"
         asset_url = str(asset.get("browser_download_url", "")).strip()
         if not asset_url:
             if release_url:
-                self._append_log("System", f"Open release page: {release_url}")
+                self._append_log("System", f"Pagina della versione: {release_url}")
             return
 
         if background:
@@ -1562,10 +1625,10 @@ class DesktopChatApp:
         try:
             local_path = self._download_update_asset(asset_url, asset_name)
         except Exception as exc:
-            self._append_log("Error", f"Download update failed: {exc}")
+            self._append_log("Error", f"Scaricamento aggiornamento non riuscito: {exc}")
             return
 
-        self._append_log("System", f"Update downloaded: {local_path}")
+        self._append_log("System", f"Aggiornamento scaricato: {local_path}")
         try:
             if self._is_macos and local_path.suffix.lower() == ".dmg":
                 subprocess.Popen(["open", str(local_path)])
@@ -1610,9 +1673,9 @@ class DesktopChatApp:
             return
         if self.connected:
             return
-        if not self._last_connected_address:
+        if not self._last_connected_address or self._connection_mode == "iphone":
             return
-        self._append_log("System", f"Auto-connect to known bridge: {self._last_connected_address}")
+        self._append_log("System", f"Collegamento automatico al telefono già usato: {self._last_connected_address}")
         self.client.connect(self._last_connected_address)
 
     def _create_menu_bar_icon_image(self) -> Any | None:
@@ -1970,9 +2033,9 @@ class DesktopChatApp:
 
         dialog = ctk.CTkToplevel(self.root)
         self._settings_dialog = dialog
-        dialog.title("Settings")
-        dialog.geometry("620x860")
-        dialog.minsize(540, 520)
+        dialog.title("Impostazioni")
+        dialog.geometry("700x640")
+        dialog.minsize(620, 520)
         dialog.transient(self.root)
         dialog.grab_set()
         try:
@@ -1983,26 +2046,57 @@ class DesktopChatApp:
         dialog.rowconfigure(0, weight=1)
         dialog.protocol("WM_DELETE_WINDOW", lambda: self._close_settings_dialog())
 
-        content = ctk.CTkScrollableFrame(dialog, fg_color="transparent")
-        content.grid(row=0, column=0, sticky="nsew", padx=0, pady=0)
+        tabs = ctk.CTkTabview(dialog, fg_color="transparent")
+        tabs.grid(row=0, column=0, sticky="nsew", padx=10, pady=(4, 0))
 
-        # --- Section 1: System Instructions ---
-        ctk.CTkLabel(content, text="System Instructions (Global Prompt):", font=("Avenir", 14, "bold")).pack(pady=(12, 4), padx=12, anchor=tk.W)
-        ctk.CTkLabel(content, text="Iniettate silenziosamente in ogni richiesta.", font=("Avenir", 11), text_color="#888888").pack(padx=12, anchor=tk.W)
+        def make_tab(name: str) -> ctk.CTkScrollableFrame:
+            page = tabs.add(name)
+            frame = ctk.CTkScrollableFrame(page, fg_color="transparent")
+            frame.pack(fill=tk.BOTH, expand=True)
+            return frame
+
+        tab_conn = make_tab("Connessione")
+        tab_model = make_tab("Modello")
+        tab_docs = make_tab("Documenti")
+        tab_overlay = make_tab("Risposta rapida")
+        tab_keys = make_tab("Scorciatoie")
+        tab_general = make_tab("Generale")
+        self._settings_tabs = tabs
+
+        # --- Tab: Modello ---
+        content = tab_model
+        ctk.CTkLabel(content, text="Modello predefinito", font=("Avenir", 14, "bold")).pack(pady=(12, 4), padx=12, anchor=tk.W)
+        default_model_var = tk.StringVar(value=self._default_model)
+        ctk.CTkComboBox(content, values=MODEL_PRESETS, variable=default_model_var, state="readonly", width=260).pack(padx=12, anchor=tk.W)
+        ctk.CTkLabel(
+            content, text="\"phone-default\" usa il modello scelto sul telefono.",
+            font=("Avenir", 11), text_color="#888888",
+        ).pack(padx=12, pady=(2, 10), anchor=tk.W)
+        ctk.CTkLabel(content, text="Ragionamento", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        ctk.CTkCheckBox(content, text="Lascia decidere al modello quanto ragionare", variable=self.thinking_auto_var).pack(anchor=tk.W, padx=12, pady=(0, 6))
+        budget_row = ctk.CTkFrame(content, fg_color="transparent")
+        budget_row.pack(fill=tk.X, padx=12, pady=(0, 6))
+        ctk.CTkLabel(budget_row, text="Limite (token, 0-24576):").pack(side=tk.LEFT, padx=(0, 8))
+        ctk.CTkEntry(budget_row, textvariable=self.thinking_budget_var, width=90).pack(side=tk.LEFT)
+        ctk.CTkCheckBox(content, text="Mostra il ragionamento nella chat", variable=self.show_thoughts_var).pack(anchor=tk.W, padx=12, pady=(0, 12))
+
+        ctk.CTkLabel(content, text="Istruzioni fisse", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        ctk.CTkLabel(content, text="Aggiunte in silenzio a ogni domanda.", font=("Avenir", 11), text_color="#888888").pack(padx=12, anchor=tk.W)
 
         textbox = ctk.CTkTextbox(content, height=120, font=("Avenir", 13), fg_color="#1e1e1e", border_width=1, border_color="#333333")
         textbox.pack(fill=tk.X, padx=12, pady=(6, 12))
         textbox.insert("1.0", self.system_instructions_var.get())
 
-        # --- Section 2: Pinned PDFs ---
-        ctk.CTkLabel(content, text="📚 Documenti Fissi (PDF sempre attivi):", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        # --- Tab: Documenti ---
+        content = tab_docs
+        ctk.CTkLabel(content, text="Documenti fissi (PDF sempre attivi)", font=("Avenir", 14, "bold")).pack(pady=(12, 4), padx=12, anchor=tk.W)
         ctk.CTkLabel(content, text="Allegati automaticamente ad ogni messaggio senza doverli ricaricare.", font=("Avenir", 11), text_color="#888888").pack(padx=12, anchor=tk.W)
 
         pinned_list_var = tk.Variable(value=list(self.pinned_pdf_paths))
         pdf_listbox = tk.Listbox(
             content,
             listvariable=pinned_list_var,
-            height=5,
+            height=12,
             bg="#1e1e1e",
             fg="#dddddd",
             selectbackground="#1f538d",
@@ -2036,8 +2130,9 @@ class DesktopChatApp:
         ctk.CTkButton(pdf_btn_row, text="+ Aggiungi PDF", command=add_pdf, width=120, fg_color="#1f538d").pack(side=tk.LEFT, padx=(0, 8))
         ctk.CTkButton(pdf_btn_row, text="− Rimuovi selezionato", command=remove_pdf, width=160, fg_color="transparent", border_width=1, hover_color="#333333").pack(side=tk.LEFT)
 
-        # --- Section 3: Shot+Ask Overlay ---
-        ctk.CTkLabel(content, text="🪟 Shot+Ask Overlay:", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        # --- Tab: Risposta rapida (overlay) ---
+        content = tab_overlay
+        ctk.CTkLabel(content, text="Risposta rapida sullo schermo", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
         ctk.CTkLabel(
             content,
             text="Risposta rapida nell'angolo scelto, con solo testo o riquadro opzionale, colori personalizzati e scroll.",
@@ -2154,7 +2249,7 @@ class DesktopChatApp:
         ctk.CTkEntry(overlay_size_row, textvariable=overlay_width_var, width=80).pack(side=tk.LEFT, padx=(0, 12))
         ctk.CTkLabel(overlay_size_row, text="Altezza:", width=70).pack(side=tk.LEFT)
         ctk.CTkEntry(overlay_size_row, textvariable=overlay_height_var, width=80).pack(side=tk.LEFT)
-        ctk.CTkLabel(overlay_size_row, text="Opacita %:", width=80).pack(side=tk.LEFT, padx=(12, 0))
+        ctk.CTkLabel(overlay_size_row, text="Opacità %:", width=80).pack(side=tk.LEFT, padx=(12, 0))
         ctk.CTkEntry(overlay_size_row, textvariable=overlay_opacity_var, width=60).pack(side=tk.LEFT)
 
         ctk.CTkCheckBox(
@@ -2177,14 +2272,14 @@ class DesktopChatApp:
         ctk.CTkEntry(appearance_row, textvariable=overlay_font_size_var, width=60).pack(side=tk.LEFT, padx=(0, 12))
         ctk.CTkLabel(
             appearance_row,
-            text="Scroll: mouse wheel / trackpad",
+            text="Scorri con rotella o trackpad",
             font=("Avenir", 10),
             text_color="#888888",
         ).pack(side=tk.LEFT)
 
         behavior_row = ctk.CTkFrame(content, fg_color="transparent")
         behavior_row.pack(fill=tk.X, padx=12, pady=(0, 12))
-        ctk.CTkLabel(behavior_row, text="Auto-hide (s):", width=120).pack(side=tk.LEFT)
+        ctk.CTkLabel(behavior_row, text="Chiudi dopo (s):", width=120).pack(side=tk.LEFT)
         ctk.CTkEntry(behavior_row, textvariable=overlay_auto_dismiss_var, width=70).pack(side=tk.LEFT, padx=(0, 12))
         ctk.CTkCheckBox(
             behavior_row,
@@ -2210,67 +2305,164 @@ class DesktopChatApp:
                 text_color="#888888",
             ).pack(side=tk.LEFT)
 
-        # --- Section 4: Connection & macOS Shell ---
-        ctk.CTkLabel(content, text="🔗 Connessione:", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        # --- Tab: Connessione ---
+        content = tab_conn
         auto_connect_var = tk.BooleanVar(value=self._auto_connect_on_start)
         auto_retry_var = tk.BooleanVar(value=self._auto_retry_known_device)
         auto_updates_var = tk.BooleanVar(value=self._auto_check_updates)
         close_bg_var = tk.BooleanVar(value=self._close_to_background_on_close)
+        iphone_ok = iphone_mode_available()
+        mode_labels = dict(CONNECTION_MODE_LABELS)
+        mode_var = tk.StringVar(value=mode_labels.get(self._connection_mode, mode_labels["auto"]))
+        ctk.CTkLabel(content, text="Telefono da usare", font=("Avenir", 14, "bold")).pack(pady=(12, 4), padx=12, anchor=tk.W)
+        ctk.CTkSegmentedButton(content, values=list(mode_labels.values()), variable=mode_var).pack(padx=12, anchor=tk.W)
+        ctk.CTkLabel(
+            content,
+            text=(
+                "Automatico: aspetta l'iPhone e intanto cerca i telefoni Android già usati."
+                if iphone_ok
+                else "Su questo computer manca il componente per l'iPhone (bless): funziona solo Android."
+            ),
+            font=("Avenir", 11), text_color="#888888", wraplength=600, justify=tk.LEFT,
+        ).pack(padx=12, pady=(4, 10), anchor=tk.W)
         ctk.CTkCheckBox(
             content,
-            text="Auto-connect all'avvio (ultimo telefono noto)",
+            text="Collega da solo all'avvio i telefoni già usati",
             variable=auto_connect_var,
         ).pack(anchor=tk.W, padx=12, pady=(0, 4))
         ctk.CTkCheckBox(
             content,
-            text="Auto-retry su disconnessione (backoff)",
+            text="Riprova da solo se il collegamento cade",
             variable=auto_retry_var,
         ).pack(anchor=tk.W, padx=12, pady=(0, 12))
+
+        ctk.CTkLabel(content, text="iPhone", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        iphone_row = ctk.CTkFrame(content, fg_color="transparent")
+        iphone_row.pack(fill=tk.X, padx=12, pady=(0, 8))
+        qr_image = self._bridge_qr_image(132)
+        if qr_image is not None:
+            ctk.CTkLabel(iphone_row, text="", image=qr_image).pack(side=tk.LEFT, padx=(0, 14))
+        iphone_text = ctk.CTkFrame(iphone_row, fg_color="transparent")
+        iphone_text.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ctk.CTkLabel(
+            iphone_text,
+            text=(
+                "1. Installa Bluefy dall'App Store.\n"
+                "2. In Bluefy apri questo indirizzo (o inquadra il codice):"
+            ),
+            font=("Avenir", 12), justify=tk.LEFT,
+        ).pack(anchor=tk.W)
+        url_entry = ctk.CTkEntry(iphone_text, width=400, font=("Menlo", 11))
+        url_entry.insert(0, BRIDGE_PAGE_URL)
+        url_entry.configure(state="readonly")
+        url_entry.pack(anchor=tk.W, pady=4)
+        ctk.CTkLabel(
+            iphone_text,
+            text="3. Incolla la chiave Gemini nella pagina e tocca Collega.\n4. Scrivi il codice a 6 cifre che compare qui.",
+            font=("Avenir", 12), justify=tk.LEFT,
+        ).pack(anchor=tk.W)
+        ctk.CTkLabel(
+            content,
+            text=(
+                "La chiave Gemini resta sul telefono. Il codice impedisce a un estraneo di fingersi "
+                "il tuo telefono, ma i messaggi via Bluetooth non sono cifrati."
+            ),
+            font=("Avenir", 11), text_color="#888888", wraplength=600, justify=tk.LEFT,
+        ).pack(padx=12, pady=(0, 10), anchor=tk.W)
+
+        ctk.CTkLabel(content, text="Telefoni abbinati", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        paired_frame = ctk.CTkFrame(content, fg_color="transparent")
+        paired_frame.pack(fill=tk.X, padx=12, pady=(0, 12))
+
+        def render_paired() -> None:
+            for child in paired_frame.winfo_children():
+                child.destroy()
+            if not self._paired_bridges and not self._known_addresses:
+                ctk.CTkLabel(paired_frame, text="Nessuno.", font=("Avenir", 12), text_color="#888888").pack(anchor=tk.W)
+                return
+            for peer_id, info in list(self._paired_bridges.items()):
+                row = ctk.CTkFrame(paired_frame, fg_color="transparent")
+                row.pack(fill=tk.X, pady=2)
+                ctk.CTkLabel(row, text=f"iPhone · {info.get('name', 'iPhone')}", font=("Avenir", 12)).pack(side=tk.LEFT)
+                self._ghost_button(row, "Dimentica", lambda p=peer_id: forget_paired(p), width=90, height=26).pack(side=tk.RIGHT)
+            for address in list(self._known_addresses):
+                row = ctk.CTkFrame(paired_frame, fg_color="transparent")
+                row.pack(fill=tk.X, pady=2)
+                ctk.CTkLabel(row, text=f"Android · {address}", font=("Avenir", 12)).pack(side=tk.LEFT)
+                self._ghost_button(row, "Dimentica", lambda a=address: forget_address(a), width=90, height=26).pack(side=tk.RIGHT)
+
+        def forget_paired(peer_id: str) -> None:
+            self._paired_bridges.pop(peer_id, None)
+            self.client.forget_bridge(peer_id)
+            self._update_settings({"paired_bridges": self._paired_bridges})
+            render_paired()
+
+        def forget_address(address: str) -> None:
+            self._known_addresses = [a for a in self._known_addresses if a != address]
+            patch: dict[str, Any] = {"known_addresses": self._known_addresses}
+            if self._last_connected_address == address:
+                self._last_connected_address = None
+                patch["last_connected_address"] = ""
+            self._update_settings(patch)
+            self.client.forget_address(address)
+            render_paired()
+
+        render_paired()
+
+        # --- Tab: Generale ---
+        content = tab_general
+        ctk.CTkLabel(content, text="Applicazione", font=("Avenir", 14, "bold")).pack(pady=(12, 4), padx=12, anchor=tk.W)
         ctk.CTkCheckBox(
             content,
-            text="Controlla aggiornamenti automaticamente",
+            text="Controlla da solo se ci sono aggiornamenti",
             variable=auto_updates_var,
-        ).pack(anchor=tk.W, padx=12, pady=(0, 12))
+        ).pack(anchor=tk.W, padx=12, pady=(0, 6))
         ctk.CTkCheckBox(
             content,
-            text="Con la X chiudi solo la finestra (app resta in background)",
+            text="Con la X chiudi solo la finestra (l'app resta attiva)",
             variable=close_bg_var,
         ).pack(anchor=tk.W, padx=12, pady=(0, 12))
 
-        shell_label = "🍎 macOS Shell:" if self._is_macos else "🖥️ Background Shell:"
-        tray_label = "Mostra icona nella barra in alto (menu bar)" if self._is_macos else "Mostra icona tray/background"
-        ctk.CTkLabel(content, text=shell_label, font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        tray_label = "Mostra l'icona nella barra dei menu" if self._is_macos else "Mostra l'icona nell'area di notifica"
         menu_bar_mode_var = tk.BooleanVar(value=self._menu_bar_mode_enabled)
         hide_dock_var = tk.BooleanVar(value=self._hide_dock_icon_enabled)
         ctk.CTkCheckBox(
             content,
             text=tray_label,
             variable=menu_bar_mode_var,
-        ).pack(anchor=tk.W, padx=12, pady=(0, 4))
-        ctk.CTkCheckBox(
-            content,
-            text="Nascondi icona nella Dock",
-            variable=hide_dock_var,
-        ).pack(anchor=tk.W, padx=12, pady=(0, 12))
+        ).pack(anchor=tk.W, padx=12, pady=(0, 6))
         if self._is_macos:
+            ctk.CTkCheckBox(
+                content,
+                text="Nascondi l'icona nel Dock",
+                variable=hide_dock_var,
+            ).pack(anchor=tk.W, padx=12, pady=(0, 12))
             ctk.CTkButton(
                 content,
-                text="Configura permessi macOS",
+                text="Controlla i permessi di macOS",
                 command=lambda: self._show_permissions_onboarding(force=True),
                 fg_color="transparent",
                 border_width=1,
                 hover_color="#333333",
             ).pack(anchor=tk.W, padx=12, pady=(0, 12))
+        ctk.CTkLabel(
+            content, text=f"Gemini AirBridge {APP_VERSION} · impostazioni versione {SETTINGS_VERSION}",
+            font=("Avenir", 11), text_color="#888888",
+        ).pack(anchor=tk.W, padx=12, pady=(8, 12))
 
-        ctk.CTkLabel(content, text="⌨ Shortcuts:", font=("Avenir", 14, "bold")).pack(pady=(4, 4), padx=12, anchor=tk.W)
+        # --- Tab: Scorciatoie ---
+        content = tab_keys
+        ctk.CTkLabel(content, text="Scorciatoie da tastiera", font=("Avenir", 14, "bold")).pack(pady=(12, 4), padx=12, anchor=tk.W)
         hotkey_shot_var = tk.StringVar(value=self._overlay_hotkey)
         hotkey_toggle_var = tk.StringVar(value=self._overlay_hide_hotkey)
         hotkey_row = ctk.CTkFrame(content, fg_color="transparent")
         hotkey_row.pack(fill=tk.X, padx=12, pady=(0, 8))
-        ctk.CTkLabel(hotkey_row, text="Shot+Ask:", width=120).pack(side=tk.LEFT)
+        ctk.CTkLabel(hotkey_row, text="Schermata + domanda:", width=150, anchor="w").pack(side=tk.LEFT)
         ctk.CTkEntry(hotkey_row, textvariable=hotkey_shot_var, width=150).pack(side=tk.LEFT, padx=(0, 12))
-        ctk.CTkLabel(hotkey_row, text="Hide/Show:", width=110).pack(side=tk.LEFT)
-        ctk.CTkEntry(hotkey_row, textvariable=hotkey_toggle_var, width=170).pack(side=tk.LEFT, padx=(0, 12))
+        hotkey_row2 = ctk.CTkFrame(content, fg_color="transparent")
+        hotkey_row2.pack(fill=tk.X, padx=12, pady=(0, 8))
+        ctk.CTkLabel(hotkey_row2, text="Mostra/nascondi risposta:", width=150, anchor="w").pack(side=tk.LEFT)
+        ctk.CTkEntry(hotkey_row2, textvariable=hotkey_toggle_var, width=150).pack(side=tk.LEFT, padx=(0, 12))
 
         def reset_hotkeys() -> None:
             hotkey_shot_var.set(DEFAULT_MAC_SHOT_ASK_HOTKEY if self._is_macos else DEFAULT_WINDOWS_SHOT_ASK_HOTKEY)
@@ -2278,7 +2470,7 @@ class DesktopChatApp:
 
         ctk.CTkButton(
             hotkey_row,
-            text="Default",
+            text="Ripristina",
             width=84,
             command=reset_hotkeys,
             fg_color="transparent",
@@ -2287,7 +2479,7 @@ class DesktopChatApp:
         ).pack(side=tk.LEFT)
         ctk.CTkLabel(
             content,
-            text="Formato supportato: Cmd+Shift+G, Cmd+Option+H, Ctrl+Shift+J",
+            text="Formato: Cmd+Shift+G, Cmd+Option+H, Ctrl+Shift+J",
             font=("Avenir", 10),
             text_color="#888888",
         ).pack(padx=12, pady=(0, 4), anchor=tk.W)
@@ -2337,7 +2529,17 @@ class DesktopChatApp:
             self._menu_bar_mode_enabled = bool(menu_bar_mode_var.get())
             self._hide_dock_icon_enabled = bool(hide_dock_var.get())
             self.client.set_auto_reconnect(self._auto_retry_known_device)
+            new_mode = {label: key for key, label in mode_labels.items()}.get(mode_var.get(), "auto")
+            if new_mode != self._connection_mode:
+                self._connection_mode = new_mode
+                self.client.set_mode(new_mode)
+                if not self.connected:
+                    self._show_idle_status()
+            self._default_model = default_model_var.get().strip() or MODEL_PRESETS[0]
+            self.model_var.set(self._default_model)
+            self._get_thinking_budget()
             old_settings = self._load_settings()
+            old_settings["connection_mode"] = self._connection_mode
             old_settings["system_instructions"] = text
             old_settings["pinned_pdf_paths"] = self.pinned_pdf_paths
             old_settings["overlay_bg_color"] = self._overlay_bg_color
@@ -2378,23 +2580,26 @@ class DesktopChatApp:
                 self._stop_menu_bar_icon()
             self._apply_macos_activation_policy()
             self._close_settings_dialog()
-            n = len(self.pinned_pdf_paths)
-            self._append_log(
-                "System",
-                (
-                    f"Settings saved. Pinned PDFs: {n}. "
-                    f"System instructions: {'YES' if text else 'none'}. "
-                    f"Overlay: {self._overlay_width}x{self._overlay_height}, "
-                    f"{OVERLAY_CORNER_LABELS.get(self._overlay_corner, self._overlay_corner)}, "
-                    f"{'bg on' if self._overlay_show_background else 'text only'}, "
-                    f"opacity {int(round(self._overlay_opacity * 100))}%. "
-                    f"Auto-connect: {'on' if self._auto_connect_on_start else 'off'}. "
-                    f"Auto-retry: {'on' if self._auto_retry_known_device else 'off'}. "
-                    f"Close button to background: {'on' if self._close_to_background_on_close else 'off'}."
-                ),
-            )
+            self._refresh_context_preview()
+            self._append_log("System", "Impostazioni salvate.")
 
-        ctk.CTkButton(content, text="💾 SALVA", command=save, fg_color="#1f538d").pack(pady=(4, 16), padx=12, anchor=tk.E)
+        footer = ctk.CTkFrame(dialog, fg_color="transparent")
+        footer.grid(row=1, column=0, sticky="ew", padx=14, pady=10)
+        ctk.CTkButton(footer, text="Salva", command=save, fg_color=UI_ACCENT, width=110).pack(side=tk.RIGHT)
+        self._ghost_button(footer, "Annulla", self._close_settings_dialog, width=100).pack(side=tk.RIGHT, padx=(0, 8))
+
+    def _bridge_qr_image(self, size: int) -> Any | None:
+        """QR code of the iPhone bridge page, or None if the optional library is missing."""
+        try:
+            import qrcode
+
+            qr = qrcode.QRCode(border=2, box_size=6)
+            qr.add_data(BRIDGE_PAGE_URL)
+            qr.make(fit=True)
+            image = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+            return ctk.CTkImage(light_image=image, dark_image=image, size=(size, size))
+        except Exception:
+            return None
 
     def _close_settings_dialog(self) -> None:
         dialog = self._settings_dialog
@@ -2442,7 +2647,7 @@ class DesktopChatApp:
                     text_color="#4caf50",
                 )
             else:
-                self._kb_active_label.configure(text="nessun container attivo", text_color="#555555")
+                self._kb_active_label.configure(text="nessuna libreria attiva", text_color=UI_MUTED)
 
     def _active_container_name(self) -> str | None:
         if not self._active_container_id:
@@ -2500,7 +2705,7 @@ class DesktopChatApp:
             return
         if self._active_container_id == cid:
             self._active_container_id = None
-            self._append_log("System", "Container deactivated — PDF context disabled")
+            self._append_log("System", "Libreria disattivata.")
         else:
             self._active_container_id = cid
             c = self._context_store.get(cid)
@@ -2543,12 +2748,15 @@ class DesktopChatApp:
         self._append_log("System", "Container eliminato")
 
     def _on_upload_container(self) -> None:
+        if self.connected and "containers" not in self._bridge_caps:
+            self._append_log("System", "Questo telefono non gestisce la libreria documenti: usa i PDF allegati alla chat.")
+            return
         cid = self._selected_container_id()
         if cid is None:
             self._append_log("System", "Seleziona un container da caricare sul telefono")
             return
         if not self.connected:
-            self._append_log("System", "Non connesso — connetti il bridge Android prima di caricare")
+            self._append_log("System", "Telefono non collegato: collegalo prima di inviare la libreria")
             return
         c = self._context_store.get(cid)
         if c is None or c.total_chunks() == 0:
@@ -2567,8 +2775,11 @@ class DesktopChatApp:
             self._append_log("Error", str(exc))
 
     def _on_sync_remote_containers(self) -> None:
+        if self.connected and "containers" not in self._bridge_caps:
+            self._append_log("System", "Questo telefono non gestisce la libreria documenti: usa i PDF allegati alla chat.")
+            return
         if not self.connected:
-            self._append_log("System", "Non connesso — connetti il bridge Android prima di sincronizzare")
+            self._append_log("System", "Telefono non collegato: collegalo prima di leggere le librerie")
             return
         try:
             request_id = self.client.request_container_list()
@@ -2737,6 +2948,87 @@ class DesktopChatApp:
     def _set_phone_default_model(self) -> None:
         self._set_active_model(MODEL_PRESETS[0], persist=True)
 
+    def _ghost_button(self, parent: Any, text: str, command: Any, width: int = 90, height: int = 30) -> ctk.CTkButton:
+        return ctk.CTkButton(
+            parent, text=text, command=command, width=width, height=height, fg_color="transparent",
+            border_width=1, border_color=UI_LINE, hover_color="#333333", text_color="#e0e0e0", font=("Avenir", 12),
+        )
+
+    def _set_status_dot(self, state: str) -> None:
+        color = {"ok": UI_OK, "wait": UI_WARN, "off": UI_MUTED, "error": UI_ERR}.get(state, UI_MUTED)
+        self._status_dot.configure(text_color=color)
+
+    def _show_idle_status(self) -> None:
+        """Status bar text when no phone is linked, according to the connection mode."""
+        self.bridge_var.set("")
+        self.link_var.set("")
+        if self._hosted_link_listening and self._connection_mode in ("auto", "iphone"):
+            self.status_var.set("In attesa del telefono")
+            self.phone_hint_var.set(
+                "iPhone: apri la pagina AirBridge in Bluefy e tocca Collega. "
+                "Android: si collega da solo se già usato, altrimenti premi Cerca."
+                if self._connection_mode == "auto"
+                else "Apri la pagina AirBridge in Bluefy sull'iPhone e tocca Collega (indirizzo in Impostazioni > Connessione)."
+            )
+            self._set_status_dot("wait")
+        else:
+            self.status_var.set("Non collegato")
+            self.phone_hint_var.set(
+                "Modalità iPhone non attiva su questo computer."
+                if self._connection_mode == "iphone"
+                else "Premi Cerca per trovare il telefono Android."
+            )
+            self._set_status_dot("off")
+
+    def _refresh_capability_state(self) -> None:
+        """Explain in the phone panel what the linked bridge can and cannot do."""
+        if not self.connected:
+            return
+        if "containers" in self._bridge_caps:
+            self.phone_hint_var.set("Collegato. Tutte le funzioni sono disponibili.")
+        else:
+            self.phone_hint_var.set("Collegato. Questo telefono non gestisce la libreria documenti: usa i PDF allegati alla chat.")
+
+    def _show_pairing_dialog(self, code: str, peer: str) -> None:
+        self._close_pairing_dialog()
+        try:
+            if self.root.state() in ("withdrawn", "iconic"):
+                self.root.deiconify()
+            self.root.lift()
+        except Exception:
+            pass
+        dialog = ctk.CTkToplevel(self.root)
+        self._pairing_dialog = dialog
+        dialog.title("Abbinamento iPhone")
+        dialog.geometry("420x250")
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        try:
+            dialog.attributes("-topmost", True)
+        except Exception:
+            pass
+        ctk.CTkLabel(dialog, text=f"{peer} vuole collegarsi", font=("Avenir", 15, "bold")).pack(pady=(20, 4))
+        ctk.CTkLabel(
+            dialog, text="Scrivi questo codice nella pagina AirBridge sul telefono.",
+            font=("Avenir", 12), text_color=UI_MUTED,
+        ).pack()
+        ctk.CTkLabel(dialog, text=" ".join(code), font=("Menlo", 40, "bold"), text_color=UI_OK).pack(pady=(14, 10))
+        ctk.CTkLabel(
+            dialog, text="Se non stai collegando tu un telefono, chiudi questa finestra.",
+            font=("Avenir", 11), text_color=UI_MUTED,
+        ).pack()
+        self._ghost_button(dialog, "Chiudi", self._close_pairing_dialog, width=100).pack(pady=(12, 0))
+        dialog.protocol("WM_DELETE_WINDOW", self._close_pairing_dialog)
+
+    def _close_pairing_dialog(self) -> None:
+        dialog = self._pairing_dialog
+        self._pairing_dialog = None
+        if dialog is not None:
+            try:
+                dialog.destroy()
+            except Exception:
+                pass
+
     def _build_button_grid(
         self,
         parent: tk.Widget,
@@ -2744,7 +3036,7 @@ class DesktopChatApp:
         columns: int = 2,
         pady: tuple[int, int] = (6, 6),
     ) -> ctk.CTkFrame:
-        frame = ctk.CTkFrame(parent)
+        frame = ctk.CTkFrame(parent, fg_color="transparent")
         frame.pack(fill=tk.X, pady=pady)
         for col in range(columns):
             frame.columnconfigure(col, weight=1, uniform=f"btn-{id(frame)}")
@@ -2754,7 +3046,7 @@ class DesktopChatApp:
             col = idx % columns
             pad_right = 6 if col < (columns - 1) else 0
             pad_bottom = 6 if idx < (len(entries) - columns) else 0
-            ctk.CTkButton(frame, text=label, command=command, fg_color="transparent", border_width=1, hover_color="#333333", text_color="#e0e0e0").grid(
+            ctk.CTkButton(frame, text=label, command=command, fg_color="transparent", border_width=1, border_color=UI_LINE, hover_color="#333333", text_color="#e0e0e0", font=("Avenir", 12), height=30, width=40).grid(
                 row=row,
                 column=col,
                 sticky="ew",
@@ -2915,9 +3207,9 @@ class DesktopChatApp:
             listener.start()
             self._overlay_listener = listener
             ready_labels = ", ".join(label for _spec, (_event_type, label) in bindings.items())
-            self._append_log("System", f"Global hotkeys ready: {ready_labels}")
+            self._append_log("System", f"Scorciatoie attive: {ready_labels}")
         except Exception as exc:
-            self._append_log("Error", f"Global hotkey unavailable: {exc}")
+            self._append_log("Error", f"Scorciatoie non disponibili: {exc}")
 
     def _ensure_macos_hotkey_handler(self) -> bool:
         if not self._is_macos or _CARBON is None:
@@ -3484,7 +3776,7 @@ class DesktopChatApp:
             bbox = self._select_area_rect()
             if bbox is None:
                 if log_errors:
-                    self._append_log("System", "Screenshot canceled")
+                    self._append_log("System", "Schermata annullata")
                 return None
             cropped = full.crop(bbox)
             fd, path = tempfile.mkstemp(prefix="gemini-shot-", suffix=".png")
@@ -3493,7 +3785,7 @@ class DesktopChatApp:
             return path
         except Exception as exc:
             if log_errors:
-                self._append_log("Error", f"Screenshot failed: {exc}")
+                self._append_log("Error", f"Schermata non riuscita: {exc}")
             return None
 
     def _capture_macos_screenshot_path(self, log_errors: bool = True) -> str | None:
@@ -3522,7 +3814,7 @@ class DesktopChatApp:
                 lowered = stderr.lower()
                 if log_errors:
                     if "cancel" in lowered:
-                        self._append_log("System", "Screenshot canceled")
+                        self._append_log("System", "Schermata annullata")
                     elif "not authorized" in lowered or "permission" in lowered:
                         self._append_log(
                             "Error",
@@ -3530,18 +3822,18 @@ class DesktopChatApp:
                         )
                     else:
                         detail = stderr if stderr else f"exit code {result.returncode}"
-                        self._append_log("Error", f"Screenshot failed: {detail}")
+                        self._append_log("Error", f"Schermata non riuscita: {detail}")
                 Path(path).unlink(missing_ok=True)
                 return None
             if not Path(path).exists() or Path(path).stat().st_size <= 0:
                 if log_errors:
-                    self._append_log("System", "Screenshot canceled")
+                    self._append_log("System", "Schermata annullata")
                 Path(path).unlink(missing_ok=True)
                 return None
             return path
         except Exception as exc:
             if log_errors:
-                self._append_log("Error", f"Screenshot failed: {exc}")
+                self._append_log("Error", f"Schermata non riuscita: {exc}")
             try:
                 Path(path).unlink(missing_ok=True)
             except OSError:
@@ -3595,7 +3887,7 @@ class DesktopChatApp:
             self.chat_log._textbox.tag_bind(btn_tag, "<Enter>", lambda _e: self.chat_log.configure(cursor="hand2"))
             self.chat_log._textbox.tag_bind(btn_tag, "<Leave>", lambda _e: self.chat_log.configure(cursor="xterm"))
         else:
-            self.chat_log.insert(tk.END, f"{role}\n", role_tag)
+            self.chat_log.insert(tk.END, f"{ROLE_LABELS.get(role, role)}\n", role_tag)
             if role_key in {"gemini", "assistant"}:
                 self._insert_markdown_message(clean, msg_tag)
                 self.chat_log.insert(tk.END, "\n", msg_tag)
@@ -3739,10 +4031,10 @@ class DesktopChatApp:
         selected = self.devices_list.curselection()
         if not selected:
             if self._last_connected_address:
-                self._append_log("System", f"Connecting to last known device: {self._last_connected_address}")
+                self._append_log("System", f"Collegamento all'ultimo telefono usato: {self._last_connected_address}")
                 self.client.connect(self._last_connected_address)
                 return
-            self._append_log("System", "Select a device first")
+            self._append_log("System", "Premi Cerca e scegli un telefono dalla lista.")
             return
 
         idx = selected[0]
@@ -3785,13 +4077,13 @@ class DesktopChatApp:
         self._refresh_sessions_list(session_id)
         self._render_active_chat()
         self._refresh_memory_label()
-        self._append_log("System", "New chat created")
+        self._append_log("System", "Nuova chat creata")
 
     def on_rename_chat(self) -> None:
         sessions = self.sessions_store.list_sessions()
         current = next((s for s in sessions if s["id"] == self.active_session_id), None)
         default_title = str(current["title"]) if current else "New chat"
-        title = simpledialog.askstring("Rename chat", "New title:", initialvalue=default_title, parent=self.root)
+        title = simpledialog.askstring("Rinomina chat", "Nuovo titolo:", initialvalue=default_title, parent=self.root)
         if title is None:
             return
         self.sessions_store.rename_session(self.active_session_id, title)
@@ -3799,7 +4091,7 @@ class DesktopChatApp:
 
     def on_delete_chat(self) -> None:
         from tkinter import messagebox
-        if not messagebox.askyesno("Delete Chat", "Are you sure you want to delete this conversation?", parent=self.root):
+        if not messagebox.askyesno("Elimina chat", "Vuoi davvero eliminare questa conversazione?", parent=self.root):
             return
             
         removed = self.sessions_store.delete_session(self.active_session_id)
@@ -3809,7 +4101,7 @@ class DesktopChatApp:
         self._refresh_sessions_list(self.active_session_id)
         self._render_active_chat()
         self._refresh_memory_label()
-        self._append_log("System", "Chat deleted")
+        self._append_log("System", "Chat eliminata")
 
     def _refresh_sessions_list(self, selected_session_id: str | None = None) -> None:
         sessions = self.sessions_store.list_sessions()
@@ -3874,7 +4166,7 @@ class DesktopChatApp:
         except OSError:
             self.image_var.set(f"Image: {os.path.basename(path)}")
         self._refresh_context_preview()
-        self._append_log("System", f"Selected image: {os.path.basename(path)}")
+        self._append_log("System", f"Immagine scelta: {os.path.basename(path)}")
 
     def on_quick_screenshot(self) -> None:
         path = self._capture_area_screenshot_path(log_errors=True)
@@ -3902,7 +4194,7 @@ class DesktopChatApp:
         fail_text: str = "Invio richiesta fallito",
     ) -> bool:
         if not self.connected:
-            self._show_overlay_message("Bridge not connected", ttl_ms=3500)
+            self._show_overlay_message("Telefono non collegato", ttl_ms=3500)
             if image_path:
                 try:
                     Path(image_path).unlink(missing_ok=True)
@@ -3965,17 +4257,17 @@ class DesktopChatApp:
             return path
         except Exception as exc:
             if log_errors:
-                self._append_log("Error", f"Clipboard import failed: {exc}")
+                self._append_log("Error", f"Lettura degli appunti non riuscita: {exc}")
             return None
 
     def on_hotkey_overlay_triggered(self, prompt_override: str | None = None) -> None:
         if not self.connected:
-            self._show_overlay_message("Bridge not connected", ttl_ms=3500)
+            self._show_overlay_message("Telefono non collegato", ttl_ms=3500)
             return
 
         path = self._capture_area_screenshot_path(log_errors=False)
         if path is None:
-            self._show_overlay_message("Screenshot canceled", ttl_ms=2500)
+            self._show_overlay_message("Schermata annullata", ttl_ms=2500)
             return
 
         prompt = (
@@ -3993,7 +4285,7 @@ class DesktopChatApp:
 
     def on_hotkey_clipboard_triggered(self, prompt_override: str | None = None) -> None:
         if not self.connected:
-            self._show_overlay_message("Bridge not connected", ttl_ms=3500)
+            self._show_overlay_message("Telefono non collegato", ttl_ms=3500)
             return
 
         override = prompt_override.strip() if prompt_override else ""
@@ -4023,7 +4315,7 @@ class DesktopChatApp:
 
         path = self._capture_clipboard_image_path(log_errors=False)
         if path is None:
-            self._show_overlay_message("Clipboard empty or unsupported format", ttl_ms=3200)
+            self._show_overlay_message("Appunti vuoti o formato non supportato", ttl_ms=3200)
             return
 
         prompt = (
@@ -4054,7 +4346,7 @@ class DesktopChatApp:
 
         path = self._capture_clipboard_image_path(log_errors=True)
         if path is None:
-            self._append_log("System", "Clipboard empty or unsupported format")
+            self._append_log("System", "Appunti vuoti o formato non supportato")
             return
         self._set_selected_image(path)
         self.prompt_entry.delete("1.0", tk.END)
@@ -4168,7 +4460,7 @@ class DesktopChatApp:
                 added += 1
 
         if added:
-            self._append_log("System", f"Added {added} PDF(s) to context")
+            self._append_log("System", f"PDF aggiunti: {added}")
         self._refresh_pdf_label()
         self._refresh_context_preview()
 
@@ -4176,7 +4468,7 @@ class DesktopChatApp:
         self.selected_pdf_paths = []
         self._refresh_pdf_label()
         self._refresh_context_preview()
-        self._append_log("System", "PDF context cleared")
+        self._append_log("System", "PDF rimossi")
 
     def _on_file_drop(self, event) -> None:
         data = getattr(event, 'data', "")
@@ -4212,7 +4504,7 @@ class DesktopChatApp:
                 self._set_selected_image(path)
                 
         if added_pdfs > 0:
-            self._append_log("System", f"Added {added_pdfs} PDF(s) to context via drag & drop")
+            self._append_log("System", f"PDF aggiunti trascinandoli: {added_pdfs}")
             self._refresh_pdf_label()
             self._refresh_context_preview()
 
@@ -4228,34 +4520,47 @@ class DesktopChatApp:
             self.pdf_var.set(f"PDF: {len(names)} selected ({names[0]} + others)")
 
     def _refresh_context_preview(self) -> None:
-        parts: list[str] = []
+        """Rebuild the attachment chips above the composer."""
+        frame = getattr(self, "chips_frame", None)
+        if frame is None:
+            return
+        for child in frame.winfo_children():
+            child.destroy()
+
+        chips: list[tuple[str, Any]] = []
+        if self.selected_image_path:
+            chips.append((f"Immagine: {os.path.basename(self.selected_image_path)}", self.on_clear_image))
+        if len(self.selected_pdf_paths) == 1:
+            chips.append((f"PDF: {os.path.basename(self.selected_pdf_paths[0])}", self.on_clear_pdfs))
+        elif self.selected_pdf_paths:
+            chips.append((f"{len(self.selected_pdf_paths)} PDF allegati", self.on_clear_pdfs))
+        if self.pinned_pdf_paths:
+            chips.append((f"{len(self.pinned_pdf_paths)} PDF fissi", None))
+        active_container_name = self._active_container_name()
+        if self._active_container_id:
+            chips.append((f"Libreria: {active_container_name or 'sul telefono'}", self._deactivate_container))
         selected_model = self.model_var.get().strip() if hasattr(self, "model_var") else MODEL_PRESETS[0]
         if selected_model and selected_model != MODEL_PRESETS[0]:
-            parts.append(f"model: {selected_model}")
-        if self.selected_image_path:
-            parts.append(f"image: {os.path.basename(self.selected_image_path)}")
-        if self.selected_pdf_paths:
-            parts.append(f"pdfs: {len(self.selected_pdf_paths)}")
-        active_container_name = self._active_container_name()
-        if self._active_container_id and active_container_name:
-            parts.append(f"container: {active_container_name}")
-        elif self._active_container_id:
-            parts.append("container: remote")
-        if self.web_search_enabled.get():
-            parts.append("web search: on")
-        if self.thinking_enabled.get():
-            budget = self._get_thinking_budget()
-            if budget is None:
-                parts.append("thinking: auto")
-            else:
-                parts.append(f"thinking: {budget}")
-            if self.show_thoughts_var.get():
-                parts.append("thought trace: on")
+            chips.append((f"Modello: {selected_model}", None))
 
-        if parts:
-            self.context_preview_var.set("Active context -> " + ", ".join(parts))
-        else:
-            self.context_preview_var.set("No active attachments")
+        self.context_preview_var.set(", ".join(label for label, _ in chips))
+        if not chips:
+            ctk.CTkLabel(frame, text="Nessun allegato", text_color=UI_MUTED, font=("Avenir", 11)).pack(side=tk.LEFT)
+            return
+        for label, remove in chips:
+            chip = ctk.CTkFrame(frame, fg_color=UI_PANEL, border_width=1, border_color=UI_LINE, corner_radius=14)
+            chip.pack(side=tk.LEFT, padx=(0, 6))
+            ctk.CTkLabel(chip, text=label, font=("Avenir", 11)).pack(side=tk.LEFT, padx=(10, 4 if remove else 10), pady=2)
+            if remove is not None:
+                ctk.CTkButton(
+                    chip, text="✕", width=22, height=22, command=remove, fg_color="transparent",
+                    hover_color="#333333", text_color=UI_MUTED, font=("Avenir", 11),
+                ).pack(side=tk.LEFT, padx=(0, 4))
+
+    def _deactivate_container(self) -> None:
+        self._active_container_id = None
+        self._refresh_container_list()
+        self._refresh_context_preview()
 
     def _get_thinking_budget(self) -> int | None:
         if not self.thinking_enabled.get():
@@ -4307,7 +4612,7 @@ class DesktopChatApp:
         self._render_active_chat()
         self._refresh_memory_label()
         self._refresh_sessions_list(self.active_session_id)
-        self._append_log("System", "Current chat memory cleared")
+        self._append_log("System", "Memoria di questa chat svuotata")
 
     def on_send(self) -> None:
         prompt = self.prompt_entry.get("1.0", tk.END).strip()
@@ -4317,7 +4622,7 @@ class DesktopChatApp:
         if not prompt:
             return
         if not self.connected:
-            self._append_log("System", "Not connected")
+            self._append_log("System", "Telefono non collegato")
             return
 
         session_id = self._ensure_active_session("send")
@@ -4358,7 +4663,7 @@ class DesktopChatApp:
                 f"Estimated input tokens: ~{est_total} (text ~{est_text}, image ~{est_image})",
             )
         else:
-            self._append_log("System", f"Estimated input tokens: ~{est_total}")
+            self._append_log("System", f"Token stimati in ingresso: ~{est_total}")
 
         if est_total > 14_000:
             self._append_log(
@@ -4391,7 +4696,7 @@ class DesktopChatApp:
         except ValueError as exc:
             self._append_log("Error", str(exc))
             from tkinter import messagebox
-            messagebox.showerror("Send Error", str(exc), parent=self.root)
+            messagebox.showerror("Errore di invio", str(exc), parent=self.root)
             return
 
         self._streaming_preview_by_session.pop(session_id, None)
@@ -4401,23 +4706,23 @@ class DesktopChatApp:
         if session_id == self.active_session_id:
             self._render_active_chat()
             if self.selected_image_path is not None:
-                self._append_log("System", f"Image attached: {os.path.basename(self.selected_image_path)}")
+                self._append_log("System", f"Immagine allegata: {os.path.basename(self.selected_image_path)}")
             if context_blocks:
-                self._append_log("System", f"PDF context blocks sent: {len(context_blocks)}")
+                self._append_log("System", f"Brani di PDF inviati: {len(context_blocks)}")
             if memory_turns:
-                self._append_log("System", f"Memory turns sent: {len(memory_turns)}")
+                self._append_log("System", f"Messaggi precedenti inviati: {len(memory_turns)}")
             if self.web_search_enabled.get():
-                self._append_log("System", "Web search tool enabled")
+                self._append_log("System", "Ricerca web attiva")
             if model_override is not None:
-                self._append_log("System", f"Model override: {model_override}")
+                self._append_log("System", f"Modello: {model_override}")
             if thinking_enabled:
                 if thinking_budget is None or thinking_budget < 0:
-                    self._append_log("System", "Thinking mode enabled (auto budget)")
+                    self._append_log("System", "Ragionamento attivo (limite automatico)")
                 else:
-                    self._append_log("System", f"Thinking mode enabled (budget {thinking_budget})")
+                    self._append_log("System", f"Ragionamento attivo (limite {thinking_budget})")
                 if include_thoughts:
-                    self._append_log("System", "Thought trace enabled")
-            self._append_log("System", f"Request queued ({request_id})")
+                    self._append_log("System", "Ragionamento visibile")
+            self._append_log("System", f"Domanda inviata ({request_id})")
 
         self._track_pending_request(request_id, session_id)
         self._refresh_memory_label()
@@ -4432,13 +4737,13 @@ class DesktopChatApp:
             self._refresh_stop_button()
             return
         if not self.connected:
-            self._append_log("System", "Bridge non connesso")
+            self._append_log("System", "Telefono non collegato")
             return
         try:
             self.client.cancel_request(request_id)
-            self._append_log("System", f"Stop requested ({request_id})")
+            self._append_log("System", f"Richiesta di fermare ({request_id})")
         except Exception as exc:
-            self._append_log("Error", f"Stop request failed: {exc}")
+            self._append_log("Error", f"Impossibile fermare: {exc}")
 
     def _consume_toggle_flag(self) -> None:
         if not self._toggle_flag_path.exists():
@@ -4540,17 +4845,17 @@ class DesktopChatApp:
             model_name = str(event.get("model", "")).strip()
             if model_name:
                 self._set_active_model(model_name, persist=True)
-                self._append_log("System", f"Default model set to {model_name}")
+                self._append_log("System", f"Modello predefinito: {model_name}")
             return
 
         if event_type == "tray_set_web_search":
             self._set_web_search_enabled(bool(event.get("enabled", False)), persist=True)
-            self._append_log("System", f"Web search {'enabled' if self.web_search_enabled.get() else 'disabled'}")
+            self._append_log("System", f"Ricerca web {'attiva' if self.web_search_enabled.get() else 'spenta'}")
             return
 
         if event_type == "tray_set_thinking":
             self._set_thinking_enabled(bool(event.get("enabled", False)), persist=True)
-            self._append_log("System", f"Thinking {'enabled' if self.thinking_enabled.get() else 'disabled'}")
+            self._append_log("System", f"Ragionamento {'attivo' if self.thinking_enabled.get() else 'spento'}")
             return
 
         if event_type == "tray_quit":
@@ -4601,14 +4906,14 @@ class DesktopChatApp:
 
         if event_type == "status":
             status = event.get("text", "")
-            self.status_var.set(status)
+            self.activity_var.set(status)
             self._append_log("System", status)
             return
 
         if event_type == "error":
             message = event.get("text", "Unknown error")
             if self._overlay_request_ids and isinstance(message, str) and message:
-                self._show_overlay_message(f"Bridge error: {message}", ttl_ms=8000)
+                self._show_overlay_message(f"Errore: {message}", ttl_ms=8000)
                 self._cleanup_all_overlay_requests()
             self._clear_all_pending_requests()
             self._append_log("Error", message)
@@ -4627,46 +4932,88 @@ class DesktopChatApp:
                 self.devices_list.selection_clear(0, tk.END)
                 self.devices_list.selection_set(selected_idx)
             if self.devices:
-                self._append_log("System", f"Found {len(self.devices)} device(s)")
+                self._append_log("System", f"Telefoni trovati: {len(self.devices)}")
             else:
                 self._append_log(
                     "System",
-                    "No device found. Keep the bridge service active and retry Scan.",
+                    "Nessun telefono trovato. Tieni aperta l'app sul telefono e premi di nuovo Cerca.",
                 )
             self._refresh_menu_bar_icon_menu()
             return
 
         if event_type == "connected":
             self.connected = True
+            self._bridge_kind = str(event.get("bridge", "android"))
+            self._bridge_protocol = int(event.get("protocol", 1) or 1)
+            self._bridge_caps = tuple(event.get("caps") or ())
             address = str(event.get("address", "")).strip()
-            if address:
+            if address and self._bridge_kind == "android":
                 self._last_connected_address = address
-                self._update_settings({"last_connected_address": address})
+                if address not in self._known_addresses:
+                    self._known_addresses.append(address)
+                self._update_settings(
+                    {"last_connected_address": address, "known_addresses": self._known_addresses}
+                )
             device = event.get("device", "device")
             packet = event.get("max_packet_size", "?")
-            self.status_var.set(f"Connected: {device}")
-            self.link_var.set("Link: probing...")
+            kind_label = "iPhone" if self._bridge_kind == "iphone" else "Android"
+            self.status_var.set(f"Collegato: {device}")
+            self.bridge_var.set(f"{kind_label} · protocollo {self._bridge_protocol}")
+            self.link_var.set("Qualità: in misura...")
+            self._set_status_dot("ok")
             self._last_link_state = "healthy"
-            self._append_log("System", f"Connected ({device}), packet size: {packet}")
+            self._append_log(
+                "System",
+                f"Collegato a {device} ({kind_label}, protocollo {self._bridge_protocol}, pacchetti da {packet} byte)",
+            )
+            self._refresh_capability_state()
             self._refresh_menu_bar_icon_menu()
+            return
+
+        if event_type == "pairing_code":
+            self._show_pairing_dialog(str(event.get("code", "")), str(event.get("peer", "iPhone")))
+            return
+
+        if event_type == "pairing_closed":
+            self._close_pairing_dialog()
+            return
+
+        if event_type == "paired":
+            peer_id = str(event.get("peer_id", ""))
+            if peer_id:
+                self._paired_bridges[peer_id] = {
+                    "key": str(event.get("key", "")),
+                    "name": str(event.get("name", "iPhone")),
+                }
+                self._update_settings({"paired_bridges": self._paired_bridges})
+                self._append_log("System", f"Abbinato con {event.get('name', 'iPhone')}: d'ora in poi si collega da solo.")
+            return
+
+        if event_type == "hosted_link":
+            self._hosted_link_listening = event.get("state") == "listening"
+            if not self.connected:
+                self._show_idle_status()
             return
 
         if event_type == "disconnected":
             self.connected = False
-            self.status_var.set("Disconnected")
-            self.link_var.set("Link: offline")
+            self._bridge_kind = ""
+            self._bridge_protocol = 0
+            self._bridge_caps = ()
+            self._show_idle_status()
+            self._refresh_capability_state()
             if self._overlay_request_ids:
-                self._show_overlay_message("Bridge disconnesso durante Shot+Ask", ttl_ms=8000)
+                self._show_overlay_message("Telefono scollegato durante la domanda", ttl_ms=8000)
                 self._cleanup_all_overlay_requests()
             self._clear_all_pending_requests()
-            self._append_log("System", "Disconnected")
+            self._append_log("System", "Scollegato")
             self._refresh_menu_bar_icon_menu()
             return
 
         if event_type == "link_quality":
             rtt = event.get("rtt_ms")
             if isinstance(rtt, int):
-                self.link_var.set(f"Link RTT: {rtt} ms")
+                self.link_var.set(f"Qualità: {rtt} ms")
             return
 
         if event_type == "link_status":
@@ -4685,11 +5032,11 @@ class DesktopChatApp:
             request_id = event.get("request_id", "")
             if isinstance(percent, int) and isinstance(current, int) and isinstance(total, int):
                 # Update status bar always
-                self.status_var.set(f"📡 Sending... {percent}% ({current}/{total} packets)")
+                self.activity_var.set(f"Invio... {percent}% ({current}/{total} pacchetti)")
                 if request_id and request_id in self._overlay_request_ids:
                     self._overlay_last_update_at[request_id] = time.monotonic()
                     self._show_overlay_message(
-                        f"Sending screenshot... {percent}% ({current}/{total})",
+                        f"Invio schermata... {percent}% ({current}/{total})",
                         ttl_ms=0,
                     )
                 # Update dedicated progress dialog if this is a container transfer
@@ -4698,8 +5045,7 @@ class DesktopChatApp:
             return
 
         if event_type == "sent":
-            if self.connected:
-                self.status_var.set("Connected")
+            self.activity_var.set("")
             return
 
         if event_type == "incoming":
@@ -4727,7 +5073,7 @@ class DesktopChatApp:
                 if message_type == "error":
                     error_text = str(message.get("error", "Unknown error")).strip()
                     if error_text:
-                        self._show_overlay_message(f"Error: {error_text}", ttl_ms=8000)
+                        self._show_overlay_message(f"Errore: {error_text}", ttl_ms=8000)
                     self._cleanup_overlay_request(message_id)
                     return
                 if message_type == "status":
@@ -4780,7 +5126,7 @@ class DesktopChatApp:
                 if target_session == self.active_session_id:
                     self._append_log("Phone", state)
                 else:
-                    self._append_log("System", f"[Other chat] {state}")
+                    self._append_log("System", f"[Altra chat] {state}")
                 lowered = state.strip().lower()
                 if message_id and lowered.startswith("canceled"):
                     self._streaming_preview_by_session.pop(target_session, None)
@@ -4813,7 +5159,7 @@ class DesktopChatApp:
                 if target_session == self.active_session_id:
                     self._render_active_chat()
                 else:
-                    self._append_log("System", "Response received in another chat tab")
+                    self._append_log("System", "Risposta arrivata in un'altra chat")
                 if message_id:
                     self._clear_pending_request(message_id)
                 self._refresh_sessions_list(self.active_session_id)
@@ -4828,7 +5174,7 @@ class DesktopChatApp:
                 if target_session == self.active_session_id:
                     self._append_log("Phone error", error_text)
                 else:
-                    self._append_log("System", "Phone error received in another chat tab")
+                    self._append_log("System", "Errore dal telefono in un'altra chat")
                 if message_id:
                     self._clear_pending_request(message_id)
                 self._refresh_sessions_list(self.active_session_id)
@@ -4846,7 +5192,7 @@ class DesktopChatApp:
             if self.connected:
                 self.on_send()
             else:
-                self._append_log("System", "Quick request copied into composer (bridge not connected)")
+                self._append_log("System", "Domanda rapida copiata nel riquadro (telefono non collegato)")
             return
 
     def _adjust_input_height(self, _event=None) -> None:

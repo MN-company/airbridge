@@ -11,39 +11,22 @@ python app.py
 
 ## Uso
 
-1. `Scan` per trovare dispositivi BLE.
-2. Seleziona il telefono Android con servizio bridge attivo.
-3. `Connect`.
-4. (Opzionale) `Attach Image` per allegare un'immagine.
-5. (Opzionale) `Screenshot` per catturare rapidamente e allegare.
-6. (Opzionale) `Ask Clipboard` per inviare testo/immagine dagli appunti.
-7. (Opzionale) `Update` per verificare e scaricare aggiornamenti desktop dalla release GitHub.
-8. (Opzionale) `Add PDF` per aggiungere documenti usati come contesto.
-9. (Opzionale) abilita `Enable Web Search (Google)` per grounding web.
-10. (Opzionale) abilita `Thinking Mode` e imposta `Budget` (o `Auto`) + `Show Thought Trace`.
-11. Usa `New/Rename/Delete` per chat multiple con cronologia persistente.
-12. Scrivi prompt e premi `Send`.
-13. Puoi interrompere una generazione in corso con `Stop`.
-14. Su macOS puoi usare `cmd + backspace` nel composer per pulirlo.
-15. Overlay screenshot rapido:
-   - macOS: usa Apple Shortcuts + `~/.gemini_ble/ask_gemini_ble_shot.sh` (puoi assegnare `Cmd+Shift+G`)
-   - Windows: `Ctrl+Shift+G` (hotkey globale integrata)
-   Esegue screenshot area, invia direttamente a Gemini e mostra risposta in overlay semitrasparente.
-16. Overlay clipboard rapido (testo o immagine):
-   - macOS: Apple Shortcuts + `~/.gemini_ble/ask_gemini_ble_clipboard.sh`
-   Legge la clipboard locale e mostra la risposta in overlay.
-17. In `Settings`:
-   - abilita/disabilita `Auto-connect all'avvio` e `Auto-retry su disconnessione`
-   - abilita/disabilita `Auto-check updates`
-   - abilita/disabilita `Con la X chiudi solo la finestra (app resta in background)`
-   - su macOS puoi attivare `menu bar mode` e `nascondi Dock icon`.
-18. Al primo avvio su macOS compare una schermata guidata permessi (Bluetooth, Screen Recording, Accessibility).
+1. **Telefono Android**: `Cerca`, scegli il telefono, `Collega`. Le volte dopo si collega da solo.
+2. **iPhone**: apri in Bluefy la pagina indicata in `Impostazioni > Connessione`, tocca `Collega`
+   e scrivi il codice a 6 cifre che compare sul computer. Le volte dopo non serve il codice.
+3. Scrivi la domanda e premi `Invia`; `Ferma` interrompe la risposta.
+4. `PDF`, `Appunti`, `Schermata` aggiungono allegati, che compaiono come etichette sopra il riquadro
+   di scrittura e si tolgono con la ✕.
+5. La barra in basso mostra telefono collegato, tipo, versione del protocollo e qualità del collegamento.
+6. `Impostazioni` è divisa in schede: Connessione, Modello, Documenti, Risposta rapida, Scorciatoie, Generale.
+   Le impostazioni della 0.2.x vengono convertite da sole al primo avvio.
 
 ## Dettagli
 
 - Usa `bleak` per connessione BLE.
-- Usa `tkinter` per UI chat locale.
-- Implementa framing/chunking binario in `ble_protocol.py`.
+- Usa `customtkinter` per l'interfaccia.
+- Il protocollo è nel nucleo Rust (`../protocol`), usato tramite `airbridge_core.py` e `airbridge_protocol.wasm`.
+- Modalità iPhone: il computer fa da periferica Bluetooth con `bless`.
 - Supporta richieste multimodali (testo + immagine) con limite immagine lato desktop.
 - Limite immagine corrente: circa 140 KB (target compressione ~56 KB).
 - Se Pillow e disponibile, il client comprime/scala automaticamente immagini grandi per invio piu rapido.

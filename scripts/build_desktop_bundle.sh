@@ -34,6 +34,9 @@ PYI_ARGS=(
   --paths "$ROOT_DIR/desktop"
   --collect-submodules bleak
   --collect-submodules pystray
+  --collect-submodules bless
+  --collect-all wasmtime
+  --add-data "$ROOT_DIR/desktop/airbridge_protocol.wasm:."
   --add-data "$ROOT_DIR/desktop/install_macos_quick_action.py:."
   --add-data "$ROOT_DIR/desktop/macos_quick_ask.sh:."
   --add-data "$ROOT_DIR/desktop/macos_quick_ask.py:."
@@ -52,6 +55,7 @@ if [ "$OS_NAME" = "Darwin" ] && [ -d "$ROOT_DIR/dist/$APP_NAME.app" ]; then
       || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $APP_VERSION" "$INFO_PLIST"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VERSION" "$INFO_PLIST" >/dev/null 2>&1 \
       || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $APP_VERSION" "$INFO_PLIST"
+    /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'Gemini AirBridge uses Bluetooth to talk to the phone that runs Gemini.'" "$INFO_PLIST" >/dev/null 2>&1 || true
   fi
   mkdir -p "$ROOT_DIR/dist/dmg-root"
   rm -rf "$ROOT_DIR/dist/dmg-root/$APP_NAME.app" "$ROOT_DIR/dist/dmg-root/Applications"

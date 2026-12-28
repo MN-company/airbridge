@@ -74,6 +74,9 @@ jobs:
             --paths desktop \
             --collect-submodules bleak \
             --collect-submodules pystray \
+            --collect-submodules bless \
+            --collect-all wasmtime \
+            --add-data "desktop/airbridge_protocol.wasm:." \
             --add-data "desktop/install_macos_quick_action.py:." \
             --add-data "desktop/macos_quick_ask.sh:." \
             --add-data "desktop/macos_quick_ask.py:." \
@@ -88,6 +91,7 @@ jobs:
             || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $APP_VERSION" "$INFO_PLIST"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VERSION" "$INFO_PLIST" >/dev/null 2>&1 \
             || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $APP_VERSION" "$INFO_PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'Gemini AirBridge uses Bluetooth to talk to the phone that runs Gemini.'" "$INFO_PLIST" >/dev/null 2>&1 || true
 
       - name: Build desktop app (Windows)
         if: runner.os == 'Windows'
@@ -101,6 +105,9 @@ jobs:
             --paths desktop \
             --collect-submodules bleak \
             --collect-submodules pystray \
+            --collect-submodules bless \
+            --collect-all wasmtime \
+            --add-data "desktop/airbridge_protocol.wasm:." \
             desktop/app.py
 
       - name: Build desktop app (Linux)
@@ -115,6 +122,9 @@ jobs:
             --paths desktop \
             --collect-submodules bleak \
             --collect-submodules pystray \
+            --collect-submodules bless \
+            --collect-all wasmtime \
+            --add-data "desktop/airbridge_protocol.wasm:." \
             desktop/app.py
 
       - name: Package artifact (macOS DMG)

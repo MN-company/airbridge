@@ -1,0 +1,46 @@
+name: Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  protocol:
+    name: Protocol core (Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run protocol tests
+        working-directory: protocol
+        run: cargo test --locked
+
+  apps:
+    name: Desktop and iPhone bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb
+          python -m pip install --upgrade pip
+          python -m pip install -r desktop/requirements.txt
+          npm install --no-save --prefix tests/e2e playwright
+          npx --prefix tests/e2e playwright install --with-deps chromium
+      - name: Python unit tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: iPhone bridge page against the desktop client
+        run: node tests/e2e/bridge.e2e.mjs
+      - name: Desktop interface with a fake phone
+        run: xvfb-run -a -s "-screen 0 1440x900x24" python tests/ui/desktop_ui_check.py

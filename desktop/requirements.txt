@@ -1,4 +1,7 @@
-bleak==0.22.3
+bleak>=1.1.1,<4
+bless==0.3.0
+wasmtime>=24
+qrcode>=7.4
 Pillow==10.4.0
 pypdf==4.3.1
 customtkinter==5.2.2
